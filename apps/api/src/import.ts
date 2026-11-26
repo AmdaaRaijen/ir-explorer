@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { readdir, lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import { catalogDb, hid, incidentDb, rows } from "./db.js";
@@ -28,29 +29,44 @@ export interface FileRow {
   owner: string | null; group: string | null; link_target: string | null; mtime: string | null; sha256: string | null;
 }
 
+const TOP = new Set(["etc", "var", "tmp", "usr", "home", "root", "opt", "srv", "boot", "run", "proc"]);
+
+/** server-path base for a prefix dir: "" when its children are an absolute tree, else the dir name with _ as / */
+// shortcut: heuristic by child names; a prefix dir holding the contents of a dir that has a child named like a top-level dir (e.g. /var/log/tmp) is misread, upgrade to an explicit manifest.
+export const prefixBase = (name: string, children: string[]) => (children.some((c) => TOP.has(c)) ? "" : "/" + name.replace(/_/g, "/"));
+
+const sha256 = async (file: string) => {
+  const h = createHash("sha256");
+  for await (const c of createReadStream(file)) h.update(c);
+  return h.digest("hex");
+};
+
 /**
- * Walk `<artifact>/<kind>/` (the prefix dir); `<artifact>/<kind>/var/log/x` becomes server path `/var/log/x`.
- * Symlinks are listed, never followed. shortcut: sha256 only for files < 50 MB (hashing multi-GB logs would dominate import time); upgrade to a lazy/background hash.
+ * Every subdirectory of the artifact dir is a prefix root (see prefixBase). Files directly in the artifact dir are indexed
+ * as `/_acq/<artifact folder>/<file>`. Symlinks are listed, never followed. sha256 is computed for every regular file.
  */
-export async function walkTree(artifactDir: string, kind: string): Promise<FileRow[]> {
-  const root = path.join(artifactDir, kind);
+export async function walkTree(artifactDir: string): Promise<FileRow[]> {
   const out: FileRow[] = [];
-  if (!(await lstat(root).then((s) => s.isDirectory(), () => false))) return out;
-  const walk = async (dir: string) => {
+  const add = async (abs: string, p: string, type: string) => {
+    const st = await lstat(abs);
+    out.push({
+      path: p, stored_path: abs, type, size: st.size, mode: null, owner: null, group: null, link_target: null,
+      mtime: st.mtime.toISOString(), sha256: type === "f" ? await sha256(abs) : null,
+    });
+  };
+  const walk = async (dir: string, root: string, base: string) => {
     for (const e of await readdir(dir, { withFileTypes: true })) {
       const abs = path.join(dir, e.name);
-      const st = await lstat(abs);
       const type = e.isDirectory() ? "d" : e.isSymbolicLink() ? "l" : e.isFile() ? "f" : "o";
-      out.push({
-        path: "/" + path.relative(root, abs).split(path.sep).join("/"),
-        stored_path: abs, type, size: st.size, mode: null, owner: null, group: null, link_target: null,
-        mtime: st.mtime.toISOString(),
-        sha256: type === "f" && st.size < 50 * 1024 * 1024 ? createHash("sha256").update(await readFile(abs)).digest("hex") : null,
-      });
-      if (type === "d") await walk(abs);
+      await add(abs, base + "/" + path.relative(root, abs).split(path.sep).join("/"), type);
+      if (type === "d") await walk(abs, root, base);
     }
   };
-  await walk(root);
+  for (const e of await readdir(artifactDir, { withFileTypes: true })) {
+    const abs = path.join(artifactDir, e.name);
+    if (e.isDirectory()) await walk(abs, abs, prefixBase(e.name, await readdir(abs)));
+    else if (e.isFile()) await add(abs, `/_acq/${path.basename(artifactDir)}/${e.name}`, "f");
+  }
   return out;
 }
 
@@ -70,7 +86,7 @@ export function mergeFiles(tree: FileRow[], listing: ListingEntry[]): FileRow[] 
 async function importAcquisition(incidentId: string, a: Artifact, log: (s: string) => void) {
   const cat = await catalogDb();
   const hostId = hid(incidentId, a.host);
-  const acqId = hid(hostId, a.dir);
+  const acqId = hid(hostId, path.basename(a.dir)) /* not the absolute path: moving the evidence folder must not duplicate */;
   const hostRow = await rows(cat, `SELECT 1 FROM hosts WHERE id = $1`, [hostId]);
   if (!hostRow.length) await rows(cat, `INSERT INTO hosts VALUES ($1, $2, $3, NULL)`, [hostId, incidentId, a.host]);
   await rows(cat, `INSERT OR REPLACE INTO acquisitions VALUES ($1, $2, $3, $4, CAST($5 AS TIMESTAMPTZ), now())`, [acqId, hostId, a.kind, a.dir, a.acquiredAt]);
@@ -79,7 +95,7 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
   for (const e of await readdir(a.dir, { withFileTypes: true })) {
     if (e.isFile() && e.name.endsWith("_listing.txt")) listing.push(...parseListing(await readFile(path.join(a.dir, e.name), "utf8")));
   }
-  const files = mergeFiles(await walkTree(a.dir, a.kind), listing);
+  const files = mergeFiles(await walkTree(a.dir), listing);
   const fileId = (p: string) => hid(acqId, p);
 
   const c = await (await incidentDb(incidentId)).connect();
@@ -104,6 +120,15 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
     for (const p of skipped) log(`skip ${a.host}:${p} (plain rotation of the same log exists)`);
     for (const p of keep) {
       const f = files.find((x) => x.path === p)!;
+      // same bytes already ingested for this host (another acquisition, e.g. /etc/httpd/logs vs /var/log/httpd)
+      const dup = (await c.runAndReadAll(
+        `SELECT f.path FROM files f WHERE f.host_id = $1 AND f.sha256 = $2 AND f.id <> $3 AND EXISTS (SELECT 1 FROM events e WHERE e.file_id = f.id) LIMIT 1`,
+        [hostId, f.sha256, fileId(p)],
+      )).getRowObjectsJson()[0]?.path;
+      if (dup) {
+        log(`skip ${a.host}:${p} (same content as ${dup})`);
+        continue;
+      }
       const n = await ingestAccessLog(c, { hostId, acquisitionId: acqId, fileId: fileId(p), path: p, storedPath: f.stored_path! });
       log(`${a.host}:${p} ${n} lines`);
     }
@@ -137,6 +162,9 @@ export async function runImport(incidentId: string, jobId: string, root: string)
     await upd("failed", 0, String((e as Error).message ?? e));
   }
 }
+
+export const failInterruptedJobs = async () =>
+  rows(await catalogDb(), `UPDATE jobs SET status = 'failed', error = 'interrupted by restart', finished_at = now() WHERE status IN ('queued', 'running')`);
 
 // one job at a time per incident: chain onto the previous job's promise
 const queues = new Map<string, Promise<unknown>>();

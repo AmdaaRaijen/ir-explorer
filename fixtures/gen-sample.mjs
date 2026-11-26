@@ -67,3 +67,17 @@ put(www + "var_www_listing.txt", [
   L("-rw-r--r--", "apache", 38, "3 04:15:09", "shell.php"),
   "",
 ].join("\n"));
+
+// same log reached through the /etc/httpd/logs symlink on the server: byte-identical, must be ingested once
+put("WEB01_etc_httpd_logs/var_log/etc/httpd/logs/shop_access.log", lines(50, 0, true));
+// prefix dir holds the CONTENTS of /var/log (no absolute tree inside)
+put("WEB01_system/var_log/secure", [
+  "Jan  1 07:00:01 web01 sshd[1001]: Failed password for invalid user admin from 203.0.113.5 port 40022 ssh2",
+  "Jan  1 07:00:09 web01 sshd[1003]: Accepted publickey for deploy from 192.0.2.77 port 40100 ssh2",
+  "",
+].join("\n"));
+put("WEB01_system/var_log/audit/audit.log", "type=USER_LOGIN msg=audit(1767225609.000:100): pid=1003 uid=0 res=success\n");
+// volatile acquisition: files directly in the artifact dir, no prefix dir
+put("WEB01_20260101T000200Z_data_volatile/ps_tree.txt", "systemd(1)---httpd(900)---httpd(901)\n");
+// prefix 'tmp' whose child is 'tmp'
+put("WEB01_tmp/tmp/tmp/.x", "hidden file\n");

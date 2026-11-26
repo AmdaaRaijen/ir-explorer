@@ -12,6 +12,7 @@ export function useTmp() {
   beforeEach(() => {
     t.dir = mkdtempSync(path.join(os.tmpdir(), "ir-test-"));
     process.env.IR_DATA_DIR = path.join(t.dir, "data");
+    process.env.IR_IMPORT_ROOTS = [FIXTURE, t.dir].join(",");
   });
   afterEach(async () => {
     await closeDbs();

@@ -1,0 +1,50 @@
+192.0.2.10 - alice [01/Jan/2026:07:00:00 +0700] "GET / HTTP/1.1" 200 512 "http://shop.example.test/" "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0"
+192.0.2.77 - - [01/Jan/2026:07:00:37 +0700] "POST /shop/index.php HTTP/1.1" 200 513 "http://shop.example.test/" "curl/8.4.0"
+198.51.100.23 - - [01/Jan/2026:07:01:14 +0700] "GET /shop/login.php?next=%2Fshop%2Fcart HTTP/1.1" 302 514 "http://shop.example.test/" "-"
+203.0.113.5 - - [01/Jan/2026:07:01:51 +0700] "GET /shop/search.php?q=red+shoes&page=2 HTTP/1.1" 200 515
+192.0.2.10 - - [01/Jan/2026:07:02:28 +0700] "GET /shop/uploads/shell.php?cmd=id HTTP/1.1" 200 516 "http://shop.example.test/" "curl/8.4.0"
+192.0.2.77 - - [01/Jan/2026:07:03:05 +0700] "POST /shop/missing.php HTTP/1.1" 404 517 "http://shop.example.test/" "-"
+198.51.100.23 - - [01/Jan/2026:07:03:42 +0700] "GET / HTTP/1.1" 200 518 "http://shop.example.test/" "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0"
+203.0.113.5 - alice [01/Jan/2026:07:04:19 +0700] "POST /shop/index.php HTTP/1.1" 200 519 "http://shop.example.test/" "curl/8.4.0"
+192.0.2.10 - - [01/Jan/2026:07:04:56 +0700] "GET /shop/login.php?next=%2Fshop%2Fcart HTTP/1.1" 302 520
+192.0.2.77 - - [01/Jan/2026:07:05:33 +0700] "POST /shop/search.php?q=red+shoes&page=2 HTTP/1.1" 200 521 "http://shop.example.test/" "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0"
+198.51.100.23 - - [01/Jan/2026:07:06:10 +0700] "GET /shop/uploads/shell.php?cmd=id HTTP/1.1" 200 522 "http://shop.example.test/" "curl/8.4.0"
+203.0.113.5 - - [01/Jan/2026:07:06:47 +0700] "POST /shop/missing.php HTTP/1.1" 404 523 "http://shop.example.test/" "-"
+this line is not an access log entry
+192.0.2.77 - - [01/Jan/2026:07:08:01 +0700] "GET /shop/index.php HTTP/1.1" 200 525
+198.51.100.23 - alice [01/Jan/2026:07:08:38 +0700] "GET /shop/login.php?next=%2Fshop%2Fcart HTTP/1.1" 302 526 "http://shop.example.test/" "-"
+203.0.113.5 - - [01/Jan/2026:07:09:15 +0700] "POST /shop/search.php?q=red+shoes&page=2 HTTP/1.1" 200 527 "http://shop.example.test/" "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0"
+192.0.2.10 - - [01/Jan/2026:07:09:52 +0700] "GET /shop/uploads/shell.php?cmd=id HTTP/1.1" 200 528 "http://shop.example.test/" "curl/8.4.0"
+192.0.2.77 - - [01/Jan/2026:07:10:29 +0700] "POST /shop/missing.php HTTP/1.1" 404 529 "http://shop.example.test/" "-"
+198.51.100.23 - - [01/Jan/2026:07:11:06 +0700] "GET / HTTP/1.1" 200 530
+203.0.113.5 - - [01/Jan/2026:07:11:43 +0700] "POST /shop/index.php HTTP/1.1" 200 531 "http://shop.example.test/" "curl/8.4.0"
+192.0.2.10 - - [01/Jan/2026:07:12:20 +0700] "GET /shop/login.php?next=%2Fshop%2Fcart HTTP/1.1" 302 532 "http://shop.example.test/" "-"
+192.0.2.77 - alice [01/Jan/2026:07:12:57 +0700] "POST /shop/search.php?q=red+shoes&page=2 HTTP/1.1" 200 533 "http://shop.example.test/" "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0"
+198.51.100.23 - - [01/Jan/2026:07:13:34 +0700] "GET /shop/uploads/shell.php?cmd=id HTTP/1.1" 200 534 "http://shop.example.test/" "curl/8.4.0"
+203.0.113.5 - - [01/Jan/2026:07:14:11 +0700] "GET /shop/missing.php HTTP/1.1" 404 -
+192.0.2.10 - - [01/Jan/2026:07:14:48 +0700] "GET / HTTP/1.1" 200 536 "http://shop.example.test/" "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0"
+
+198.51.100.23 - - [01/Jan/2026:07:16:02 +0700] "GET /shop/login.php?next=%2Fshop%2Fcart HTTP/1.1" 302 538 "http://shop.example.test/" "-"
+203.0.113.5 - - [01/Jan/2026:07:16:39 +0700] "POST /shop/search.php?q=red+shoes&page=2 HTTP/1.1" 200 539 "http://shop.example.test/" "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0"
+192.0.2.10 - - [01/Jan/2026:07:17:16 +0700] "GET /shop/uploads/shell.php?cmd=id HTTP/1.1" 200 540
+192.0.2.77 - - [01/Jan/2026:07:17:53 +0700] "POST /shop/missing.php HTTP/1.1" 404 541 "http://shop.example.test/" "-"
+198.51.100.23 - - [01/Jan/2026:07:18:30 +0700] "GET / HTTP/1.1" 200 542 "http://shop.example.test/" "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0"
+203.0.113.5 - - [01/Jan/2026:07:19:07 +0700] "POST /shop/index.php HTTP/1.1" 200 543 "http://shop.example.test/" "curl/8.4.0"
+192.0.2.10 - - [01/Jan/2026:07:19:44 +0700] "GET /shop/login.php?next=%2Fshop%2Fcart HTTP/1.1" 302 544 "http://shop.example.test/" "-"
+192.0.2.77 - - [01/Jan/2026:07:20:21 +0700] "GET /shop/search.php?q=red+shoes&page=2 HTTP/1.1" 200 545
+198.51.100.23 - - [01/Jan/2026:07:20:58 +0700] "GET /shop/uploads/shell.php?cmd=id HTTP/1.1" 200 546 "http://shop.example.test/" "curl/8.4.0"
+203.0.113.5 - alice [01/Jan/2026:07:21:35 +0700] "POST /shop/missing.php HTTP/1.1" 404 547 "http://shop.example.test/" "-"
+192.0.2.10 - - [01/Jan/2026:07:22:12 +0700] "GET / HTTP/1.1" 200 548 "http://shop.example.test/" "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0"
+192.0.2.77 - - [01/Jan/2026:07:22:49 +0700] "POST /shop/index.php HTTP/1.1" 200 549 "http://shop.example.test/" "curl/8.4.0"
+198.51.100.23 - - [01/Jan/2026:07:23:26 +0700] "GET /shop/login.php?next=%2Fshop%2Fcart HTTP/1.1" 302 550
+203.0.113.5 - - [01/Jan/2026:07:24:03 +0700] "POST /shop/search.php?q=red+shoes&page=2 HTTP/1.1" 200 551 "http://shop.example.test/" "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0"
+192.0.2.10 - - [broken-timestamp "GET /x HTTP/1.1" 200
+192.0.2.77 - - [01/Jan/2026:07:25:17 +0700] "POST /shop/missing.php HTTP/1.1" 404 553 "http://shop.example.test/" "-"
+198.51.100.23 - alice [01/Jan/2026:07:25:54 +0700] "GET / HTTP/1.1" 200 554 "http://shop.example.test/" "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0"
+203.0.113.5 - - [01/Jan/2026:07:26:31 +0700] "GET /shop/index.php HTTP/1.1" 200 555
+192.0.2.10 - - [01/Jan/2026:07:27:08 +0700] "GET /shop/login.php?next=%2Fshop%2Fcart HTTP/1.1" 302 556 "http://shop.example.test/" "-"
+192.0.2.77 - - [01/Jan/2026:07:27:45 +0700] "POST /shop/search.php?q=red+shoes&page=2 HTTP/1.1" 200 557 "http://shop.example.test/" "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0"
+198.51.100.23 - - [01/Jan/2026:07:28:22 +0700] "GET /shop/uploads/shell.php?cmd=id HTTP/1.1" 200 558 "http://shop.example.test/" "curl/8.4.0"
+203.0.113.5 - - [01/Jan/2026:07:28:59 +0700] "POST /shop/missing.php HTTP/1.1" 404 559 "http://shop.example.test/" "-"
+192.0.2.10 - - [01/Jan/2026:07:29:36 +0700] "GET / HTTP/1.1" 200 560
+192.0.2.77 - alice [01/Jan/2026:07:30:13 +0700] "POST /shop/index.php HTTP/1.1" 200 561 "http://shop.example.test/" "curl/8.4.0"

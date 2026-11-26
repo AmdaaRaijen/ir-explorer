@@ -1,9 +1,25 @@
 import Fastify from "fastify";
 import { randomUUID } from "node:crypto";
-import { stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { catalogDb, closeDbs, incidentDb, rows } from "./db.js";
 import { enqueueImport } from "./import.js";
+
+const REPO_FIXTURES = path.resolve(import.meta.dirname, "../../../fixtures");
+
+/** no auth in v1: only dirs under IR_IMPORT_ROOTS (comma-separated, default: repo fixtures/) may be imported */
+async function inImportRoots(real: string) {
+  const roots = process.env.IR_IMPORT_ROOTS ? process.env.IR_IMPORT_ROOTS.split(",").map((r) => r.trim()).filter(path.isAbsolute) : [REPO_FIXTURES];
+  for (const r of roots) {
+    const rr = await realpath(r).catch(() => null);
+    if (!rr) continue;
+    const rel = path.relative(rr, real);
+    if (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel)) return true;
+  }
+  return false;
+}
+
+const lstatDir = (p: string) => stat(p).then((s) => s.isDirectory(), () => false);
 
 const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63);
@@ -42,10 +58,12 @@ export function buildApp() {
     if (!(await rows(cat, `SELECT 1 FROM incidents WHERE id = $1`, [req.params.id])).length) return reply.code(404).send({ error: "not found" });
     const p = req.body?.path;
     if (!p || !path.isAbsolute(p)) return reply.code(400).send({ error: "absolute path required" });
-    if (!(await stat(p).then((s) => s.isDirectory(), () => false))) return reply.code(400).send({ error: "path does not exist or is not a directory" });
+    const real = await realpath(p).catch(() => null);
+    if (!real || !(await lstatDir(real))) return reply.code(400).send({ error: "path does not exist or is not a directory" });
+    if (!(await inImportRoots(real))) return reply.code(400).send({ error: "path is outside IR_IMPORT_ROOTS" });
     const jobId = randomUUID();
     await rows(cat, `INSERT INTO jobs(id, incident_id, kind, status) VALUES ($1, $2, 'import', 'queued')`, [jobId, req.params.id]);
-    void enqueueImport(req.params.id, jobId, path.resolve(p));
+    void enqueueImport(req.params.id, jobId, real);
     return reply.code(202).send({ id: jobId });
   });
 

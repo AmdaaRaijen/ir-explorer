@@ -3,7 +3,7 @@ import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { catalogDb, incidentDb, rows } from "../src/db.js";
-import { idle, parseArtifactName, scanArtifacts, walkTree } from "../src/import.js";
+import { failInterruptedJobs, idle, parseArtifactName, prefixBase, scanArtifacts, walkTree } from "../src/import.js";
 import { buildApp } from "../src/server.js";
 import { FIXTURE, useTmp } from "./helpers.js";
 
@@ -30,13 +30,19 @@ describe("artifact scan and path stripping", () => {
     expect(parseArtifactName("notes")).toBeNull();
   });
   it("finds both fixture artifacts", async () => {
-    expect((await scanArtifacts(FIXTURE)).map((a) => [a.host, a.kind])).toEqual([["WEB01", "var_log"], ["WEB01", "var_www"]]);
+    expect((await scanArtifacts(FIXTURE)).map((a) => a.kind).sort()).toEqual(["data_volatile", "etc_httpd_logs", "system", "tmp", "var_log", "var_www"]);
+  });
+  it("maps prefix dirs: absolute trees vs contents-of-dir (name with _ as /)", () => {
+    expect(prefixBase("var_log", ["var"])).toBe("");
+    expect(prefixBase("var_www", ["etc", "httpd"])).toBe("");
+    expect(prefixBase("tmp", ["tmp"])).toBe("");
+    expect(prefixBase("var_log", ["audit", "secure"])).toBe("/var/log");
   });
   it("strips artifact folder and prefix dir from stored paths", async () => {
-    const f = await walkTree(path.join(FIXTURE, "WEB01_20260101T000000Z_var_log"), "var_log");
+    const f = await walkTree(path.join(FIXTURE, "WEB01_20260101T000000Z_var_log"));
     const log = f.find((x) => x.path === "/var/log/httpd/shop_access.log")!;
     expect(log.stored_path).toBe(path.join(LOGDIR, "shop_access.log"));
-    expect(log.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(f.filter((x) => x.type === "f").every((x) => /^[0-9a-f]{64}$/.test(x.sha256!))).toBe(true);
     expect(f.some((x) => x.path.includes("var_log/"))).toBe(false);
   });
 });
@@ -47,6 +53,7 @@ describe("import end to end", () => {
     const jobs = await importFixture(app);
     expect(jobs[0]).toMatchObject({ status: "done", progress: 100, error: null });
     expect(jobs[0].log).toContain("skip WEB01:/var/log/httpd/shop_access.log-20251231.gz");
+    expect(jobs[0].log).toContain("skip WEB01:/etc/httpd/logs/shop_access.log (same content as /var/log/httpd/shop_access.log)");
 
     const present = readdirSync(LOGDIR).filter((n) => n.includes("access"));
     const kept = present.filter((n) => !(n.endsWith(".gz") && present.includes(n.slice(0, -3))));
@@ -70,7 +77,23 @@ describe("import end to end", () => {
 
     const d = (await app.inject({ url: "/api/incidents/sample-incident" })).json();
     expect(d.hosts.map((h: any) => h.hostname)).toEqual(["WEB01"]);
-    expect(d.acquisitions.map((a: any) => a.kind)).toEqual(["var_log", "var_www"]);
+    expect(d.acquisitions.map((a: any) => a.kind).sort()).toEqual(["data_volatile", "etc_httpd_logs", "system", "tmp", "var_log", "var_www"]);
+    await app.close();
+  });
+
+  it("maps prefix roots and acquisition-level files; every stored file has a sha256", async () => {
+    const app = buildApp();
+    await importFixture(app);
+    const inc = await incidentDb("sample-incident");
+    const f = await rows<any>(inc, `SELECT path, stored_path, type, sha256 FROM files WHERE type = 'f'`);
+    const paths = f.map((x) => x.path);
+    for (const p of [
+      "/var/log/secure", "/var/log/audit/audit.log", "/etc/httpd/logs/shop_access.log", "/tmp/.x", "/var/www/html/shop/index.php",
+      "/_acq/WEB01_20260101T000200Z_data_volatile/ps_tree.txt", "/_acq/WEB01_20260101T000100Z_var_www/var_www_listing.txt",
+    ]) expect(paths).toContain(p);
+    expect(f.filter((x) => x.stored_path).every((x) => /^[0-9a-f]{64}$/.test(x.sha256))).toBe(true);
+    // the duplicate copy is indexed but has no events
+    expect((await rows(inc, `SELECT count(*) n FROM events e JOIN files f ON f.id = e.file_id WHERE f.path LIKE '/etc/httpd/logs/%'`))[0].n).toBe("0");
     await app.close();
   });
 
@@ -108,8 +131,33 @@ describe("import end to end", () => {
     expect(jobs.every((j: any) => j.status === "done")).toBe(true);
     expect(await snap()).toEqual(before);
     expect(before.hosts).toBe("1");
-    expect(before.acq).toBe("2");
+    expect(before.acq).toBe("6");
     await app.close();
+  });
+
+  it("moving the evidence folder and re-importing does not duplicate", async () => {
+    const app = buildApp();
+    await importFixture(app);
+    const cat = await catalogDb();
+    const inc = await incidentDb("sample-incident");
+    const count = async () => [(await rows(cat, `SELECT count(*) n FROM acquisitions`))[0].n, (await rows(inc, `SELECT count(*) n FROM events`))[0].n];
+    const before = await count();
+    cpSync(FIXTURE, path.join(t.dir, "moved"), { recursive: true });
+    await app.inject({ method: "POST", url: "/api/incidents/sample-incident/import", payload: { path: path.join(t.dir, "moved") } });
+    await idle("sample-incident");
+    expect(await count()).toEqual(before);
+    expect((await rows<any>(cat, `SELECT source_path FROM acquisitions LIMIT 1`))[0].source_path).toContain("moved");
+    await app.close();
+  });
+
+  it("marks queued/running jobs as failed on startup", async () => {
+    const cat = await catalogDb();
+    await rows(cat, `INSERT INTO jobs(id, incident_id, kind, status) VALUES ('j1', 'x', 'import', 'running'), ('j2', 'x', 'import', 'queued'), ('j3', 'x', 'import', 'done')`);
+    await failInterruptedJobs();
+    expect(await rows(cat, `SELECT id, status, error FROM jobs ORDER BY id`)).toEqual([
+      { id: "j1", status: "failed", error: "interrupted by restart" }, { id: "j2", status: "failed", error: "interrupted by restart" },
+      { id: "j3", status: "done", error: null },
+    ]);
   });
 
   it("rejects bad paths and fails (not crashes) on a folder without artifacts", async () => {
@@ -119,6 +167,12 @@ describe("import end to end", () => {
     expect((await post(path.join(t.dir, "nope"))).statusCode).toBe(400);
     expect((await post(path.join(FIXTURE, "WEB01_20260101T000100Z_var_www/var_www_listing.txt"))).statusCode).toBe(400);
     expect((await post("relative")).statusCode).toBe(400);
+    process.env.IR_IMPORT_ROOTS = FIXTURE; // t.dir is now outside the allowlist
+    const outside = await post(t.dir);
+    expect(outside.statusCode).toBe(400);
+    expect(outside.json().error).toContain("IR_IMPORT_ROOTS");
+    expect((await post(path.join(FIXTURE, "..", "sample-incident", ".."))).statusCode).toBe(400); // parent of the allowed root
+    process.env.IR_IMPORT_ROOTS = [FIXTURE, t.dir].join(",");
     expect((await app.inject({ method: "POST", url: "/api/incidents/none/import", payload: { path: FIXTURE } })).statusCode).toBe(404);
     cpSync(path.join(FIXTURE, "WEB01_20260101T000100Z_var_www/var_www_listing.txt"), path.join(t.dir, "empty", "f.txt"));
     expect((await post(path.join(t.dir, "empty"))).statusCode).toBe(202);

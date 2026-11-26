@@ -1,0 +1,1 @@
+type=USER_LOGIN msg=audit(1767225609.000:100): pid=1003 uid=0 res=success

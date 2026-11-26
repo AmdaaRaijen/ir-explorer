@@ -5,8 +5,10 @@ services:
       dockerfile: apps/api/Dockerfile
     environment:
       IR_DATA_DIR: /app/data
+      IR_IMPORT_ROOTS: ${IR_IMPORT_ROOTS:-/app/fixtures}
     volumes:
       - ./data:/app/data
+      # - /path/to/evidence:/evidence:ro   # then IR_IMPORT_ROOTS=/evidence
     ports:
       - "4000:4000"
   web:
