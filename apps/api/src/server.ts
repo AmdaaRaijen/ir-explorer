@@ -1,9 +1,9 @@
-import Fastify from "fastify";
+import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { randomUUID } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { catalogDb, closeDbs, incidentDb, rows } from "./db.js";
-import { enqueueImport } from "./import.js";
+import { enqueueImport, previewArtifacts } from "./import.js";
 
 const REPO_FIXTURES = path.resolve(import.meta.dirname, "../../../fixtures");
 
@@ -53,17 +53,34 @@ export function buildApp() {
     return { ...inc, hosts, acquisitions };
   });
 
-  app.post<{ Params: { id: string }; Body: { path?: string } }>("/api/incidents/:id/import", async (req, reply) => {
+  type ImportReq = { Params: { id: string }; Body: { path?: string; exclude?: string[] } };
+  /** shared checks for preview and import; sends the error itself and returns null when rejected */
+  async function checkImport(req: FastifyRequest<ImportReq>, reply: FastifyReply) {
     const cat = await catalogDb();
-    if (!(await rows(cat, `SELECT 1 FROM incidents WHERE id = $1`, [req.params.id])).length) return reply.code(404).send({ error: "not found" });
+    if (!(await rows(cat, `SELECT 1 FROM incidents WHERE id = $1`, [req.params.id])).length) return void reply.code(404).send({ error: "not found" });
     const p = req.body?.path;
-    if (!p || !path.isAbsolute(p)) return reply.code(400).send({ error: "absolute path required" });
+    if (!p || !path.isAbsolute(p)) return void reply.code(400).send({ error: "absolute path required" });
+    const exclude = req.body.exclude ?? [];
+    // plain folder names only: no separators, no "." / ".."
+    if (!Array.isArray(exclude) || exclude.some((n) => typeof n !== "string" || !n || n === "." || n === ".." || /[\\/]/.test(n)))
+      return void reply.code(400).send({ error: "exclude must be plain folder names" });
     const real = await realpath(p).catch(() => null);
-    if (!real || !(await lstatDir(real))) return reply.code(400).send({ error: "path does not exist or is not a directory" });
-    if (!(await inImportRoots(real))) return reply.code(400).send({ error: "path is outside IR_IMPORT_ROOTS" });
+    if (!real || !(await lstatDir(real))) return void reply.code(400).send({ error: "path does not exist or is not a directory" });
+    if (!(await inImportRoots(real))) return void reply.code(400).send({ error: "path is outside IR_IMPORT_ROOTS" });
+    return { cat, real, exclude };
+  }
+
+  app.post<ImportReq>("/api/incidents/:id/import/preview", async (req, reply) => {
+    const ok = await checkImport(req, reply);
+    if (ok) return previewArtifacts(ok.real);
+  });
+
+  app.post<ImportReq>("/api/incidents/:id/import", async (req, reply) => {
+    const ok = await checkImport(req, reply);
+    if (!ok) return;
     const jobId = randomUUID();
-    await rows(cat, `INSERT INTO jobs(id, incident_id, kind, status) VALUES ($1, $2, 'import', 'queued')`, [jobId, req.params.id]);
-    void enqueueImport(req.params.id, jobId, real);
+    await rows(ok.cat, `INSERT INTO jobs(id, incident_id, kind, status) VALUES ($1, $2, 'import', 'queued')`, [jobId, req.params.id]);
+    void enqueueImport(req.params.id, jobId, ok.real, ok.exclude);
     return reply.code(202).send({ id: jobId });
   });
 

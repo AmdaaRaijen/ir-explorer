@@ -15,13 +15,26 @@ export function parseArtifactName(name: string): Omit<Artifact, "dir"> | null {
   return { host: m[1], acquiredAt: m[2] ? `${m[2]}-${m[3]}-${m[4]}T${m[5]}:${m[6]}:${m[7]}Z` : null, kind: m[8] };
 }
 
-export async function scanArtifacts(root: string): Promise<Artifact[]> {
+export async function scanArtifacts(root: string, exclude: string[] = []): Promise<Artifact[]> {
   const out: Artifact[] = [];
   for (const e of await readdir(root, { withFileTypes: true })) {
-    const a = e.isDirectory() ? parseArtifactName(e.name) : null;
+    const a = e.isDirectory() && !exclude.includes(e.name) ? parseArtifactName(e.name) : null;
     if (a) out.push({ ...a, dir: path.join(root, e.name) });
   }
   return out.sort((a, b) => a.dir.localeCompare(b.dir));
+}
+
+/** what an import would pick up, without importing: matched folders (with a cheap top-level entry count) and folders that did not match */
+export async function previewArtifacts(root: string) {
+  const artifacts: { name: string; host: string; kind: string; acquiredAt: string | null; files: number }[] = [];
+  const unmatched: string[] = [];
+  for (const e of await readdir(root, { withFileTypes: true })) {
+    if (!e.isDirectory()) continue;
+    const a = parseArtifactName(e.name);
+    if (a) artifacts.push({ name: e.name, ...a, files: (await readdir(path.join(root, e.name))).length });
+    else unmatched.push(e.name);
+  }
+  return { artifacts: artifacts.sort((a, b) => a.name.localeCompare(b.name)), unmatched: unmatched.sort() };
 }
 
 export interface FileRow {
@@ -93,7 +106,8 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
 
   const listing: ListingEntry[] = [];
   for (const e of await readdir(a.dir, { withFileTypes: true })) {
-    if (e.isFile() && e.name.endsWith("_listing.txt")) listing.push(...parseListing(await readFile(path.join(a.dir, e.name), "utf8")));
+    // loop, not push(...x): real listings have 500k+ entries, which overflow the call stack as spread arguments
+    if (e.isFile() && e.name.endsWith("_listing.txt")) for (const l of parseListing(await readFile(path.join(a.dir, e.name), "utf8"))) listing.push(l);
   }
   const files = mergeFiles(await walkTree(a.dir), listing);
   const fileId = (p: string) => hid(acqId, p);
@@ -115,11 +129,11 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
     app.closeSync();
     await c.run(`INSERT INTO files SELECT id, host_id, acquisition_id, path, stored_path, type, CAST(size AS BIGINT), mode, owner, "group", link_target, CAST(mtime AS TIMESTAMPTZ), sha256 FROM stage_files`);
 
-    const logs = files.filter((f) => f.type === "f" && f.stored_path && isAccessLogPath(f.path)).map((f) => f.path);
-    const { keep, skipped } = dedupeRotations(logs);
+    const logFiles = new Map(files.filter((f) => f.type === "f" && f.stored_path && isAccessLogPath(f.path)).map((f) => [f.path, f]));
+    const { keep, skipped } = dedupeRotations([...logFiles.keys()]);
     for (const p of skipped) log(`skip ${a.host}:${p} (plain rotation of the same log exists)`);
     for (const p of keep) {
-      const f = files.find((x) => x.path === p)!;
+      const f = logFiles.get(p)!;
       // same bytes already ingested for this host (another acquisition, e.g. /etc/httpd/logs vs /var/log/httpd)
       const dup = (await c.runAndReadAll(
         `SELECT f.path FROM files f WHERE f.host_id = $1 AND f.sha256 = $2 AND f.id <> $3 AND EXISTS (SELECT 1 FROM events e WHERE e.file_id = f.id) LIMIT 1`,
@@ -141,7 +155,7 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
   }
 }
 
-export async function runImport(incidentId: string, jobId: string, root: string) {
+export async function runImport(incidentId: string, jobId: string, root: string, exclude: string[] = []) {
   const cat = await catalogDb();
   const lines: string[] = [];
   const log = (s: string) => lines.push(s);
@@ -149,7 +163,7 @@ export async function runImport(incidentId: string, jobId: string, root: string)
     rows(cat, `UPDATE jobs SET status = $1, progress = $2, error = $3, log = $4, finished_at = CASE WHEN $1 IN ('done','failed') THEN now() END WHERE id = $5`,
       [status, progress, error, lines.join("\n"), jobId]);
   try {
-    const arts = await scanArtifacts(root);
+    const arts = await scanArtifacts(root, exclude);
     if (!arts.length) throw new Error("no artifact folders (<HOST>_<timestamp>_<kind>) found");
     await upd("running", 0);
     let i = 0;
@@ -168,8 +182,8 @@ export const failInterruptedJobs = async () =>
 
 // one job at a time per incident: chain onto the previous job's promise
 const queues = new Map<string, Promise<unknown>>();
-export function enqueueImport(incidentId: string, jobId: string, root: string) {
-  const next = (queues.get(incidentId) ?? Promise.resolve()).then(() => runImport(incidentId, jobId, root));
+export function enqueueImport(incidentId: string, jobId: string, root: string, exclude: string[] = []) {
+  const next = (queues.get(incidentId) ?? Promise.resolve()).then(() => runImport(incidentId, jobId, root, exclude));
   queues.set(incidentId, next);
   return next;
 }

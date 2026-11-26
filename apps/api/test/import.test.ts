@@ -1,4 +1,4 @@
-import { cpSync, readFileSync, readdirSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
@@ -180,4 +180,66 @@ describe("import end to end", () => {
     expect((await app.inject({ url: "/api/incidents/x/jobs" })).json()[0]).toMatchObject({ status: "failed" });
     await app.close();
   });
+});
+
+describe("preview and exclude", () => {
+  const post = (app: ReturnType<typeof buildApp>, suffix: string, payload: object) =>
+    app.inject({ method: "POST", url: `/api/incidents/pv${suffix}`, payload });
+
+  it("preview lists detected folders and the unmatched ones without importing", async () => {
+    const root = path.join(t.dir, "ev");
+    cpSync(FIXTURE, root, { recursive: true });
+    mkdirSync(path.join(root, "notes"));
+    const app = buildApp();
+    await app.inject({ method: "POST", url: "/api/incidents", payload: { name: "pv" } });
+    const r = await post(app, "/import/preview", { path: root });
+    expect(r.statusCode).toBe(200);
+    const body = r.json();
+    expect(body.unmatched).toEqual(["notes"]);
+    expect(body.artifacts.map((a: any) => a.name)).toEqual([
+      "WEB01_20260101T000000Z_var_log", "WEB01_20260101T000100Z_var_www", "WEB01_20260101T000200Z_data_volatile",
+      "WEB01_etc_httpd_logs", "WEB01_system", "WEB01_tmp",
+    ]);
+    expect(body.artifacts[0]).toEqual({ name: "WEB01_20260101T000000Z_var_log", host: "WEB01", kind: "var_log", acquiredAt: "2026-01-01T00:00:00Z", files: 1 });
+    expect(body.artifacts[1].files).toBe(2); // prefix dir + listing
+    expect((await app.inject({ url: "/api/incidents/pv" })).json().acquisitions).toEqual([]);
+    await app.close();
+  });
+
+  it("exclude skips folders; names with separators are rejected", async () => {
+    const app = buildApp();
+    await app.inject({ method: "POST", url: "/api/incidents", payload: { name: "pv" } });
+    const r = await post(app, "/import", { path: FIXTURE, exclude: ["WEB01_tmp", "WEB01_system", "not_there"] });
+    expect(r.statusCode).toBe(202);
+    await idle("pv");
+    const d = (await app.inject({ url: "/api/incidents/pv" })).json();
+    expect(d.acquisitions.map((a: any) => a.kind).sort()).toEqual(["data_volatile", "etc_httpd_logs", "var_log", "var_www"]);
+    const f = await rows(await incidentDb("pv"), `SELECT 1 FROM files WHERE path = '/tmp/.x' OR path = '/var/log/secure'`);
+    expect(f).toEqual([]);
+    for (const bad of [["../x"], ["a/b"], ["a\\b"], [".."], [""], "WEB01_tmp"]) {
+      expect((await post(app, "/import", { path: FIXTURE, exclude: bad })).statusCode).toBe(400);
+      expect((await post(app, "/import/preview", { path: FIXTURE, exclude: bad })).statusCode).toBe(400);
+    }
+    await app.close();
+  });
+});
+
+describe("large listings", () => {
+  it("imports a 300k-entry listing without overflowing the stack", async () => {
+    const art = path.join(t.dir, "BIG_20260101T000000Z_var_www");
+    mkdirSync(art, { recursive: true });
+    const n = 300_000;
+    const body = Array.from({ length: n }, (_, i) => `-rw-r--r-- 1 root root 10 2020-01-01 00:00:00.000000000 +0700 f${i}.php`);
+    writeFileSync(path.join(art, "var_www_listing.txt"), `/var/www/html:\ntotal 1\n${body.join("\n")}\n`);
+    const app = buildApp();
+    await app.inject({ method: "POST", url: "/api/incidents", payload: { name: "big" } });
+    expect((await app.inject({ method: "POST", url: "/api/incidents/big/import", payload: { path: t.dir } })).statusCode).toBe(202);
+    await idle("big");
+    const job = (await app.inject({ url: "/api/incidents/big/jobs" })).json()[0];
+    expect(job.error).toBeNull();
+    expect(job.status).toBe("done");
+    const [{ c }] = await rows(await incidentDb("big"), `SELECT count(*) c FROM files WHERE path LIKE '/var/www/html/f%'`);
+    expect(Number(c)).toBe(n);
+    await app.close();
+  }, 60_000);
 });

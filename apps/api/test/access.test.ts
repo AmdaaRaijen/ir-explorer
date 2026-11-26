@@ -76,6 +76,53 @@ describe("access log parser", () => {
   });
 });
 
+describe("mod_log_config escapes", () => {
+  const line = (req: string, ua = "curl/8.4.0", ref = "-") =>
+    String.raw`192.0.2.10 - - [01/Jan/2026:07:00:05 +0700] "${req}" 200 5 "${ref}" "${ua}"`;
+  const parse = async (...ls: string[]) => (await ingest(write("e.log", ls.join("\n") + "\n"))).ev();
+
+  it("parses an escaped quote in the URL; url.original stays raw, url.decoded unescapes", async () => {
+    const [e] = await parse(line(String.raw`GET /a.php?id=1\" OR \"1\"=\"1 HTTP/1.1`));
+    expect(e["event.dataset"]).toBe("apache.access");
+    expect(e["http.request.method"]).toBe("GET");
+    expect(e["url.path"]).toBe("/a.php");
+    expect(e["url.original"]).toBe(String.raw`/a.php?id=1\" OR \"1\"=\"1`);
+    expect(e["url.decoded"]).toBe(`/a.php?id=1" OR "1"="1`);
+    expect(e["http.version"]).toBe("1.1");
+    expect(e["user_agent.original"]).toBe("curl/8.4.0");
+  });
+
+  it("parses a user agent and referrer containing escaped quotes", async () => {
+    const [e] = await parse(line("GET / HTTP/1.1", String.raw`Mozilla \"quoted\" x`, String.raw`http://example.test/?q=\"`));
+    expect(e["event.dataset"]).toBe("apache.access");
+    expect(e["user_agent.original"]).toBe(String.raw`Mozilla \"quoted\" x`);
+    expect(e["http.request.referrer"]).toBe(String.raw`http://example.test/?q=\"`);
+  });
+
+  it("handles escaped backslashes, \\xhh bytes and plus-as-space together", async () => {
+    const [a, b] = await parse(line(String.raw`GET /a\\b?q=x+y\x41 HTTP/1.1`), line(String.raw`GET /caf\xc3\xa9\\x41 HTTP/1.1`));
+    expect(a["event.dataset"]).toBe("apache.access");
+    expect(a["url.decoded"]).toBe(String.raw`/a\b?q=x yA`);
+    expect(b["url.decoded"]).toBe(String.raw`/café\x41`); // \\ is a literal backslash, so \\x41 is not a hex escape
+  });
+
+  it("keeps TLS garbage as a parsed event without crashing", async () => {
+    const [e] = await parse(line(String.raw`\x16\x03\x01\x00\xa5\x01\x00\x00\xa1\x03\x03`));
+    expect(e["event.dataset"]).toBe("apache.access");
+    expect(e["http.request.method"]).toBeNull();
+    expect(e["http.response.status_code"]).toBe(200);
+  });
+
+  it("handles a request that ends with an escaped backslash right before the closing quote", async () => {
+    const [e, f] = await parse(line(String.raw`GET /x\\`), line("GET /y HTTP/1.1"));
+    expect(e["event.dataset"]).toBe("apache.access");
+    expect(e["url.original"]).toBe(String.raw`/x\\`);
+    expect(e["url.decoded"]).toBe("/x\\");
+    expect(e["http.response.status_code"]).toBe(200);
+    expect(f["event.dataset"]).toBe("apache.access");
+  });
+});
+
 describe("line_no exactness", () => {
   // blanks, tabs, quotes, backslashes, multibyte chars and more than one stream chunk, plain and gz
   const build = () => {

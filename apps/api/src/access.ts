@@ -35,9 +35,17 @@ export async function* lines(file: string): AsyncGenerator<[number, string]> {
 }
 
 // combined or common format; trailing extra fields tolerated. RE2: no lookarounds.
-const LOG_RE = String.raw`^(\S+) \S+ (\S+) \[([^\]]+)\] "([^"]*)" (\d{3}|-) (\d+|-)(?: "([^"]*)" "([^"]*)")?(?: .*)?$`;
+// Quoted fields allow mod_log_config backslash escapes (\" \\ \xhh); a plain [^"]* breaks on every escaped quote, i.e. on the SQLi probes.
+const Q = String.raw`"((?:[^"\\]|\\.)*)"`;
+const LOG_RE = String.raw`^(\S+) \S+ (\S+) \[([^\]]+)\] ${Q} (\d{3}|-) (\d+|-)(?: ${Q} ${Q})?(?: .*)?$`;
 const REQ_RE = String.raw`^(\S+) (.*?)(?: (HTTP/[\d.]+))?$`;
 const nd = (e: string) => `NULLIF(NULLIF(${e}, ''), '-')`;
+
+// Apache unescape + URL decode (plus-as-space). Escapes become %hh and url_decode does the rest; `\\` is consumed first so `\\x41` stays a backslash + "x41".
+// shortcut: bytes that are not valid UTF-8 after decoding make url.decoded NULL (url.original keeps the raw text); add a latin1 fallback if analysts need them.
+const unescape = (e: string) =>
+  String.raw`regexp_replace(regexp_replace(regexp_replace(${e}, '\\\\', '%5C', 'g'), '\\"', '%22', 'g'), '\\x([0-9a-fA-F]{2})', '%\1', 'g')`;
+const DECODE = `try(url_decode(replace(${unescape(nd("r.target"))}, '+', ' ')))`;
 
 export interface LogRef { hostId: string; acquisitionId: string; fileId: string; path: string; storedPath: string }
 
@@ -73,7 +81,7 @@ export async function ingestAccessLog(c: DuckDBConnection, f: LogRef): Promise<n
        split_part(${nd("r.target")}, '?', 1),
        CASE WHEN strpos(r.target, '?') > 0 THEN NULLIF(substr(r.target, strpos(r.target, '?') + 1), '') END,
        ${nd("r.target")},
-       try(url_decode(replace(${nd("r.target")}, '+', ' '))),
+       ${DECODE},
        ${nd("replace(r.ver, 'HTTP/', '')")},
        TRY_CAST(${nd("m.status")} AS INTEGER),
        TRY_CAST(${nd("m.bytes")} AS BIGINT),
