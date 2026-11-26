@@ -1,0 +1,9 @@
+node_modules/
+.next/
+dist/
+data/
+.env*
+*.duckdb
+*.duckdb.wal
+next-env.d.ts
+*.tsbuildinfo

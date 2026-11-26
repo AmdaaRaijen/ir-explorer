@@ -1,0 +1,65 @@
+# IR Explorer
+
+Team web app for incident response on compromised servers: ingest acquired logs + source code per incident, query them like Kibana Discover, and click from any web request to the file/line/function that served it.
+
+Design doc (source of truth for decisions): https://claude.ai/artifact/KUeaUa5FUkbBjHon6gQJxU
+If this file and the design doc disagree, ask the team lead; do not pick one silently.
+
+## Stack (decided, do not change without the team lead)
+
+- Monorepo, pnpm workspaces: `apps/web` (Next.js App Router), `apps/api` (Node 22 + Fastify), `packages/shared` (TS types only).
+- Database: DuckDB via `@duckdb/node-api`. `data/catalog.duckdb` (incidents, hosts, acquisitions, jobs) + `data/incidents/<id>/incident.duckdb` (events, files, vhosts, routes).
+- ONLY `apps/api` opens DuckDB. `apps/web` talks to the api over REST (`/api/*`). Never import DuckDB in web.
+- Event fields use ECS names (`@timestamp`, `source.ip`, `url.path`, `http.response.status_code`, ...). Our own fields use the `ir.` prefix (`ir.code.file_id`, `ir.code.line`, `ir.code.symbol`, `ir.code.method`).
+- Tests: Vitest. UI: Monaco (read-only) for code, ECharts for the histogram.
+- Deploy: Docker Compose (`web`, `api`, volume `data/`). No auth in v1.
+
+## Hard rules
+
+1. Evidence is read-only. Code never writes, moves or deletes anything under an imported source folder.
+2. Real client evidence NEVER enters the repo (no logs, listings, hostnames, IPs, file names from real cases). Tests use synthetic fixtures under `fixtures/` that copy the real *format*. A real sample may be used locally only via env `IR_SAMPLE_DIR`, never committed, never quoted in code or commits.
+3. Every log line keeps its address: `acquisition_id + file path + line_no` (1-based, exact). Event id = deterministic hash of those. Unparsed lines are kept as `<dataset>.unparsed` events with the raw `message`; nothing is dropped.
+4. User input is never executed as SQL. Queries come from the KQL-subset compiler, which emits parameterized SQL. No raw-SQL endpoint, and never in MCP.
+5. File-serving endpoints resolve paths inside the incident evidence dir only (reject `..`, absolute paths, symlinks out).
+6. Every parser, resolver and the KQL compiler ships with Vitest tests. A milestone is done only when its exit check passes.
+7. No new dependency when the platform or an existing dep does it. Say why in the commit message when you add one.
+8. Smallest change that fully works. No speculative options, abstractions or "for later" code. A known limit gets `// shortcut: <limit>, <when to upgrade>`.
+9. Code, identifiers and UI text in English. Design docs/reports in Indonesian.
+
+## Acquisition format (v1 import contract)
+
+One folder per artifact: `<HOST>_<YYYYMMDDTHHMMSSZ>_<kind>` (timestamp may be missing), e.g. `WEB01_20261124T071819Z_var_log`. Inside: the original server paths nested under a prefix dir (e.g. `var_log/var/log/httpd/site_access.log`), optional `<name>.tar` + `<name>.tar.sha256`, optional `*_listing.txt` (`ls -laR --time-style=full-iso` output), optional `*_original.sha256` (`sha256sum` output), `*_stat.txt`, and for volatile: `00_time.txt`, `ps_tree.txt`, `net_conn.txt`, `lsof.txt`.
+Known quirks to handle: rotated logs present both plain and `.gz` for the same rotation (ingest once); tar archives may be truncated (listing still describes files whose content is missing → `files.stored_path = NULL`); Apache config backups (`ssl.conf.ORG`, `*.bkp*`) exist next to active configs — only follow `Include`/`IncludeOptional` from `conf/httpd.conf`; `CustomLog logs/x.log` is relative to `ServerRoot` (`/etc/httpd/logs` → `/var/log/httpd`).
+
+## Resolver (log → code), in order
+
+1. vhost: active Apache config → log file ↔ vhost ↔ DocumentRoot (keep `conf_file:line`).
+2. direct file: `docroot + url.path` exists in `files` → `exact`. 2xx to a file absent from the acquisition → `missing` (shown as IoC).
+3. framework routes → `route`: CodeIgniter 3 + HMVC first (`/index.php/<module>/<method>` → `modules/<module>/controllers/<Module>.php`, method line), then Laravel, WordPress.
+4. only a known front controller → `guess`.
+Resolve per unique `(vhost, method, url.path)`, then join back to events.
+
+## Milestones
+
+- M0 Foundation: workspaces, compose, lint, Vitest; `pnpm dev` runs both apps; `GET /api/health` → `{ ok: true }`.
+- M1 Ingest core: catalog, import a local folder as host+acquisitions, artifact detector, Apache access log parser in DuckDB SQL, `files` from extracted tree + listing. Exit: synthetic fixture ingested, event count == line count, `line_no` matches the source line.
+- M2 Discover: KQL subset → SQL, search, histogram, top values, context lines, URL/base64/hex decode.
+- M3 Source + resolver: tree + Monaco, Apache vhost parser, direct + CI3 resolvers, links both ways.
+- M4 MCP (read-only tools) + Elastic `_bulk` export + error/secure/messages/audit parsers + acquisition script.
+
+## Roles
+
+Team lead (Opus) owns specs and review. Implementers (sub-agents) build one milestone at a time, stop at its exit check, and report: what was built, how it was verified (commands + output), what was skipped, open questions. Do not start the next milestone unasked.
+
+## Commands
+
+```
+pnpm install                 # workspaces
+pnpm dev                     # web :3000 + api :4000 (env: PORT web, API_PORT api, API_URL web->api, IR_DATA_DIR default ./data)
+pnpm test                    # vitest (apps/api; add web/shared dirs to vitest.config.ts projects when they get tests)
+pnpm lint                    # tsc --noEmit per package
+docker compose config -q     # validate compose; docker compose up --build to run
+node fixtures/gen-sample.mjs # regenerate fixtures/sample-incident (synthetic)
+```
+API (M1): `POST /api/incidents {name}`, `GET /api/incidents[/:id]`, `POST /api/incidents/:id/import {path}` (absolute dir, returns job id), `GET /api/incidents/:id/jobs`.
+Compose: the api container only sees `./data`; to import evidence in Docker, add a read-only bind mount for it to the `api` service.
