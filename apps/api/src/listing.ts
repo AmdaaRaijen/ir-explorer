@@ -1,0 +1,44 @@
+export interface ListingEntry {
+  path: string; type: string; mode: string; owner: string; group: string;
+  size: number | null; mtime: string; linkTarget: string | null;
+}
+
+// perm [selinux/acl mark] links owner group size date time.frac tz name   (ls -laR --time-style=full-iso)
+const ENTRY =
+  /^([-dlcbpsD])([rwxsStTl-]{9})[.+@]?\s+\d+\s+(\S+)\s+(\S+)\s+(\d+(?:,\s*\d+)?)\s+(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})(?:\.(\d+))?\s+([+-]\d{4}) (.+)$/;
+
+export function parseListing(text: string): ListingEntry[] {
+  const out: ListingEntry[] = [];
+  let dir: string | null = null;
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/\r$/, "");
+    const m = ENTRY.exec(line);
+    if (!m) {
+      // "/var/www/html:" starts a directory block; "total N", blanks and "ls: ..." errors are ignored
+      if (line.startsWith("/") && line.endsWith(":")) dir = line.slice(0, -1) || "/";
+      continue;
+    }
+    if (dir === null) continue; // shortcut: relative-path listings (no absolute header) are ignored, upgrade if real listings need a base dir
+    let name = m[10];
+    let linkTarget: string | null = null;
+    if (m[1] === "l" && name.includes(" -> ")) {
+      const i = name.indexOf(" -> ");
+      linkTarget = name.slice(i + 4);
+      name = name.slice(0, i);
+    }
+    if (name === "." || name === "..") continue;
+    const tz = m[9];
+    const mtime = new Date(`${m[6]}T${m[7]}.${(m[8] ?? "").slice(0, 3).padEnd(3, "0")}${tz.slice(0, 3)}:${tz.slice(3)}`).toISOString();
+    out.push({
+      path: dir === "/" ? "/" + name : `${dir}/${name}`,
+      type: m[1] === "-" ? "f" : m[1],
+      mode: m[1] + m[2],
+      owner: m[3],
+      group: m[4],
+      size: m[5].includes(",") ? null : Number(m[5]), // device nodes print "major, minor"
+      mtime,
+      linkTarget,
+    });
+  }
+  return out;
+}

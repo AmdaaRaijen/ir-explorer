@@ -1,0 +1,29 @@
+import { describe, expect, it } from "vitest";
+import { parseListing } from "../src/listing.js";
+
+const SAMPLE = `/var/www/html:
+total 8
+drwxr-xr-x.  3 root   root     21 2025-12-01 10:00:00.123456789 +0700 .
+drwxr-xr-x.  4 root   root     30 2025-12-01 10:00:00.000000000 +0700 ..
+-rw-r--r--.  1 apache apache 1234 2025-12-02 11:30:05.000000000 -0500 my file.php
+lrwxrwxrwx.  1 root   root      8 2025-12-01 10:00:03.000000000 +0000 current -> releases/v1
+brw-rw----.  1 root   disk   8, 1 2025-12-01 10:00:03.000000000 +0000 sda1
+ls: cannot open directory './secret': Permission denied
+
+/:
+-rw-r--r--   1 root root 5 2025-12-01 00:00:00.000000000 +0000 a.txt
+`;
+
+describe("parseListing", () => {
+  const e = parseListing(SAMPLE);
+  it("skips ./.. and non-entry lines", () =>
+    expect(e.map((x) => x.path)).toEqual(["/var/www/html/my file.php", "/var/www/html/current", "/var/www/html/sda1", "/a.txt"]));
+  it("parses mode/owner/group/size and keeps names with spaces", () =>
+    expect(e[0]).toMatchObject({ type: "f", mode: "-rw-r--r--", owner: "apache", group: "apache", size: 1234 }));
+  it("converts mtime to UTC", () => expect(e[0].mtime).toBe("2025-12-02T16:30:05.000Z"));
+  it("splits symlinks", () => expect(e[1]).toMatchObject({ type: "l", linkTarget: "releases/v1" }));
+  it("handles device nodes and the root dir", () => {
+    expect(e[2].size).toBeNull();
+    expect(e[3].path).toBe("/a.txt");
+  });
+});

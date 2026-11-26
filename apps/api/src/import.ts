@@ -1,0 +1,148 @@
+import { createHash } from "node:crypto";
+import { readdir, lstat, readFile } from "node:fs/promises";
+import path from "node:path";
+import { catalogDb, hid, incidentDb, rows } from "./db.js";
+import { dedupeRotations, ingestAccessLog, isAccessLogPath } from "./access.js";
+import { parseListing, type ListingEntry } from "./listing.js";
+
+export interface Artifact { host: string; acquiredAt: string | null; kind: string; dir: string }
+
+/** `<HOST>_<YYYYMMDDTHHMMSSZ>_<kind>` or `<HOST>_<kind>` (HOST has no underscore) */
+export function parseArtifactName(name: string): Omit<Artifact, "dir"> | null {
+  const m = /^([^_]+)_(?:(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z_)?(.+)$/.exec(name);
+  if (!m) return null;
+  return { host: m[1], acquiredAt: m[2] ? `${m[2]}-${m[3]}-${m[4]}T${m[5]}:${m[6]}:${m[7]}Z` : null, kind: m[8] };
+}
+
+export async function scanArtifacts(root: string): Promise<Artifact[]> {
+  const out: Artifact[] = [];
+  for (const e of await readdir(root, { withFileTypes: true })) {
+    const a = e.isDirectory() ? parseArtifactName(e.name) : null;
+    if (a) out.push({ ...a, dir: path.join(root, e.name) });
+  }
+  return out.sort((a, b) => a.dir.localeCompare(b.dir));
+}
+
+export interface FileRow {
+  path: string; stored_path: string | null; type: string; size: number | null; mode: string | null;
+  owner: string | null; group: string | null; link_target: string | null; mtime: string | null; sha256: string | null;
+}
+
+/**
+ * Walk `<artifact>/<kind>/` (the prefix dir); `<artifact>/<kind>/var/log/x` becomes server path `/var/log/x`.
+ * Symlinks are listed, never followed. shortcut: sha256 only for files < 50 MB (hashing multi-GB logs would dominate import time); upgrade to a lazy/background hash.
+ */
+export async function walkTree(artifactDir: string, kind: string): Promise<FileRow[]> {
+  const root = path.join(artifactDir, kind);
+  const out: FileRow[] = [];
+  if (!(await lstat(root).then((s) => s.isDirectory(), () => false))) return out;
+  const walk = async (dir: string) => {
+    for (const e of await readdir(dir, { withFileTypes: true })) {
+      const abs = path.join(dir, e.name);
+      const st = await lstat(abs);
+      const type = e.isDirectory() ? "d" : e.isSymbolicLink() ? "l" : e.isFile() ? "f" : "o";
+      out.push({
+        path: "/" + path.relative(root, abs).split(path.sep).join("/"),
+        stored_path: abs, type, size: st.size, mode: null, owner: null, group: null, link_target: null,
+        mtime: st.mtime.toISOString(),
+        sha256: type === "f" && st.size < 50 * 1024 * 1024 ? createHash("sha256").update(await readFile(abs)).digest("hex") : null,
+      });
+      if (type === "d") await walk(abs);
+    }
+  };
+  await walk(root);
+  return out;
+}
+
+/** merge by path: listing = original server metadata, tree = where the bytes are */
+export function mergeFiles(tree: FileRow[], listing: ListingEntry[]): FileRow[] {
+  const byPath = new Map(tree.map((f) => [f.path, f]));
+  for (const l of listing) {
+    const t = byPath.get(l.path);
+    byPath.set(l.path, {
+      path: l.path, stored_path: t?.stored_path ?? null, type: l.type, size: l.size ?? t?.size ?? null, mode: l.mode,
+      owner: l.owner, group: l.group, link_target: l.linkTarget, mtime: l.mtime, sha256: t?.sha256 ?? null,
+    });
+  }
+  return [...byPath.values()];
+}
+
+async function importAcquisition(incidentId: string, a: Artifact, log: (s: string) => void) {
+  const cat = await catalogDb();
+  const hostId = hid(incidentId, a.host);
+  const acqId = hid(hostId, a.dir);
+  const hostRow = await rows(cat, `SELECT 1 FROM hosts WHERE id = $1`, [hostId]);
+  if (!hostRow.length) await rows(cat, `INSERT INTO hosts VALUES ($1, $2, $3, NULL)`, [hostId, incidentId, a.host]);
+  await rows(cat, `INSERT OR REPLACE INTO acquisitions VALUES ($1, $2, $3, $4, CAST($5 AS TIMESTAMPTZ), now())`, [acqId, hostId, a.kind, a.dir, a.acquiredAt]);
+
+  const listing: ListingEntry[] = [];
+  for (const e of await readdir(a.dir, { withFileTypes: true })) {
+    if (e.isFile() && e.name.endsWith("_listing.txt")) listing.push(...parseListing(await readFile(path.join(a.dir, e.name), "utf8")));
+  }
+  const files = mergeFiles(await walkTree(a.dir, a.kind), listing);
+  const fileId = (p: string) => hid(acqId, p);
+
+  const c = await (await incidentDb(incidentId)).connect();
+  try {
+    await c.run("BEGIN");
+    // re-import replaces this acquisition's rows (ids are deterministic, so the result is identical)
+    await c.run(`DELETE FROM events WHERE acquisition_id = $1`, [acqId]);
+    await c.run(`DELETE FROM files WHERE acquisition_id = $1`, [acqId]);
+    // stage as text, cast in SQL: the appender is strict about column types
+    await c.run(`CREATE OR REPLACE TEMP TABLE stage_files(id VARCHAR, host_id VARCHAR, acquisition_id VARCHAR, path VARCHAR, stored_path VARCHAR, type VARCHAR, size VARCHAR, mode VARCHAR, owner VARCHAR, "group" VARCHAR, link_target VARCHAR, mtime VARCHAR, sha256 VARCHAR)`);
+    const app = await c.createAppender("stage_files");
+    const s = (v: string | number | null) => (v === null ? app.appendNull() : app.appendVarchar(String(v)));
+    for (const f of files) {
+      for (const v of [fileId(f.path), hostId, acqId, f.path, f.stored_path, f.type, f.size, f.mode, f.owner, f.group, f.link_target, f.mtime, f.sha256]) s(v);
+      app.endRow();
+    }
+    app.closeSync();
+    await c.run(`INSERT INTO files SELECT id, host_id, acquisition_id, path, stored_path, type, CAST(size AS BIGINT), mode, owner, "group", link_target, CAST(mtime AS TIMESTAMPTZ), sha256 FROM stage_files`);
+
+    const logs = files.filter((f) => f.type === "f" && f.stored_path && isAccessLogPath(f.path)).map((f) => f.path);
+    const { keep, skipped } = dedupeRotations(logs);
+    for (const p of skipped) log(`skip ${a.host}:${p} (plain rotation of the same log exists)`);
+    for (const p of keep) {
+      const f = files.find((x) => x.path === p)!;
+      const n = await ingestAccessLog(c, { hostId, acquisitionId: acqId, fileId: fileId(p), path: p, storedPath: f.stored_path! });
+      log(`${a.host}:${p} ${n} lines`);
+    }
+    await c.run("COMMIT");
+  } catch (e) {
+    await c.run("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    c.closeSync();
+  }
+}
+
+export async function runImport(incidentId: string, jobId: string, root: string) {
+  const cat = await catalogDb();
+  const lines: string[] = [];
+  const log = (s: string) => lines.push(s);
+  const upd = (status: string, progress: number, error: string | null = null) =>
+    rows(cat, `UPDATE jobs SET status = $1, progress = $2, error = $3, log = $4, finished_at = CASE WHEN $1 IN ('done','failed') THEN now() END WHERE id = $5`,
+      [status, progress, error, lines.join("\n"), jobId]);
+  try {
+    const arts = await scanArtifacts(root);
+    if (!arts.length) throw new Error("no artifact folders (<HOST>_<timestamp>_<kind>) found");
+    await upd("running", 0);
+    let i = 0;
+    for (const a of arts) {
+      await importAcquisition(incidentId, a, log);
+      await upd("running", Math.round((++i / arts.length) * 100));
+    }
+    await upd("done", 100);
+  } catch (e) {
+    await upd("failed", 0, String((e as Error).message ?? e));
+  }
+}
+
+// one job at a time per incident: chain onto the previous job's promise
+const queues = new Map<string, Promise<unknown>>();
+export function enqueueImport(incidentId: string, jobId: string, root: string) {
+  const next = (queues.get(incidentId) ?? Promise.resolve()).then(() => runImport(incidentId, jobId, root));
+  queues.set(incidentId, next);
+  return next;
+}
+export const idle = (incidentId: string) => queues.get(incidentId) ?? Promise.resolve();

@@ -1,0 +1,67 @@
+import { DuckDBInstance } from "@duckdb/node-api";
+import { createHash } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+// default: <repo root>/data (this file is apps/api/src/db.ts)
+export const dataDir = () =>
+  path.resolve(process.env.IR_DATA_DIR ?? path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../data"));
+
+/** deterministic id: first 16 bytes (32 hex) of sha1 over the parts */
+export const hid = (...parts: (string | number)[]) =>
+  createHash("sha1").update(parts.join("|")).digest("hex").slice(0, 32);
+
+const CATALOG = [
+  `CREATE TABLE IF NOT EXISTS incidents(id VARCHAR PRIMARY KEY, name VARCHAR NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), notes VARCHAR)`,
+  `CREATE TABLE IF NOT EXISTS hosts(id VARCHAR PRIMARY KEY, incident_id VARCHAR NOT NULL, hostname VARCHAR NOT NULL, timezone VARCHAR)`,
+  `CREATE TABLE IF NOT EXISTS acquisitions(id VARCHAR PRIMARY KEY, host_id VARCHAR NOT NULL, kind VARCHAR NOT NULL, source_path VARCHAR NOT NULL, acquired_at TIMESTAMPTZ, imported_at TIMESTAMPTZ)`,
+  // "log" is not in the original spec: import messages (e.g. rotation dedupe skips) need somewhere to live
+  `CREATE TABLE IF NOT EXISTS jobs(id VARCHAR PRIMARY KEY, incident_id VARCHAR NOT NULL, kind VARCHAR NOT NULL, status VARCHAR NOT NULL, progress INTEGER NOT NULL DEFAULT 0, error VARCHAR, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), finished_at TIMESTAMPTZ, log VARCHAR)`,
+];
+
+const INCIDENT = [
+  `CREATE TABLE IF NOT EXISTS files(id VARCHAR, host_id VARCHAR, acquisition_id VARCHAR, path VARCHAR, stored_path VARCHAR, type VARCHAR, size BIGINT, mode VARCHAR, owner VARCHAR, "group" VARCHAR, link_target VARCHAR, mtime TIMESTAMPTZ, sha256 VARCHAR)`,
+  `CREATE TABLE IF NOT EXISTS events(id VARCHAR, host_id VARCHAR, acquisition_id VARCHAR, file_id VARCHAR, line_no INTEGER,
+    "@timestamp" TIMESTAMPTZ, "event.dataset" VARCHAR, message VARCHAR, "source.ip" VARCHAR, "http.request.method" VARCHAR,
+    "url.path" VARCHAR, "url.query" VARCHAR, "url.original" VARCHAR, "url.decoded" VARCHAR, "http.version" VARCHAR,
+    "http.response.status_code" INTEGER, "http.response.body.bytes" BIGINT, "http.request.referrer" VARCHAR,
+    "user_agent.original" VARCHAR, "user.name" VARCHAR,
+    "ir.vhost_id" VARCHAR, "ir.code.file_id" VARCHAR, "ir.code.line" INTEGER, "ir.code.symbol" VARCHAR, "ir.code.method" VARCHAR)`,
+];
+
+const open = new Map<string, Promise<DuckDBInstance>>();
+
+function openDb(file: string, ddl: string[]) {
+  let p = open.get(file);
+  if (!p) {
+    mkdirSync(path.dirname(file), { recursive: true });
+    p = (async () => {
+      const inst = await DuckDBInstance.create(file);
+      const c = await inst.connect();
+      for (const s of ddl) await c.run(s);
+      c.closeSync();
+      return inst;
+    })();
+    open.set(file, p);
+  }
+  return p;
+}
+
+export const catalogDb = () => openDb(path.join(dataDir(), "catalog.duckdb"), CATALOG);
+export const incidentDb = (id: string) => openDb(path.join(dataDir(), "incidents", id, "incident.duckdb"), INCIDENT);
+
+export async function closeDbs() {
+  for (const p of open.values()) (await p).closeSync();
+  open.clear();
+}
+
+/** one-shot query on a fresh connection; rows as JSON-safe objects (BIGINT -> string) */
+export async function rows<T = Record<string, any>>(inst: DuckDBInstance, sql: string, params?: any[]): Promise<T[]> {
+  const c = await inst.connect();
+  try {
+    return (await c.runAndReadAll(sql, params)).getRowObjectsJson() as T[];
+  } finally {
+    c.closeSync();
+  }
+}

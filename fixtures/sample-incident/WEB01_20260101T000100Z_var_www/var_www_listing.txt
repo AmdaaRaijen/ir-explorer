@@ -1,0 +1,16 @@
+/var/www/html/shop:
+total 20
+drwxr-xr-x. 1 apache apache  4096 2025-12-01 10:00:00.000000000 +0700 .
+drwxr-xr-x. 1 root root  4096 2025-12-01 09:00:00.000000000 +0700 ..
+-rw-r--r--. 1 apache apache    19 2025-12-01 10:00:01.000000000 +0700 index.php
+-rw-r--r--. 1 apache apache    14 2025-12-01 10:00:02.000000000 +0700 login.php
+-rw-r--r--. 1 apache apache    31 2025-12-02 11:30:00.000000000 +0700 old copy.php
+-rw-r--r--. 1 apache apache    77 2025-12-03 04:15:09.000000000 +0700 missing_backdoor.php
+lrwxrwxrwx. 1 root root     8 2025-12-01 10:00:03.000000000 +0700 current -> releases/v1
+drwxr-xr-x. 1 apache apache  4096 2025-12-03 04:15:00.000000000 +0700 uploads
+
+/var/www/html/shop/uploads:
+total 4
+drwxr-xr-x. 1 apache apache  4096 2025-12-03 04:15:00.000000000 +0700 .
+drwxr-xr-x. 1 apache apache  4096 2025-12-01 10:00:00.000000000 +0700 ..
+-rw-r--r--. 1 apache apache    38 2025-12-03 04:15:09.000000000 +0700 shell.php

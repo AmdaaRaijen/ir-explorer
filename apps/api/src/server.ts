@@ -1,7 +1,56 @@
 import Fastify from "fastify";
+import { randomUUID } from "node:crypto";
+import { stat } from "node:fs/promises";
+import path from "node:path";
+import { catalogDb, closeDbs, incidentDb, rows } from "./db.js";
+import { enqueueImport } from "./import.js";
+
+const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63);
 
 export function buildApp() {
   const app = Fastify();
+  app.addHook("onClose", closeDbs);
+
   app.get("/api/health", async () => ({ ok: true }));
+
+  app.post<{ Body: { name?: string; id?: string; notes?: string } }>("/api/incidents", async (req, reply) => {
+    const { name, notes } = req.body ?? {};
+    if (!name?.trim()) return reply.code(400).send({ error: "name required" });
+    const id = req.body.id ?? slugify(name);
+    if (!SLUG.test(id)) return reply.code(400).send({ error: "id must match [a-z0-9-]{1,63}" });
+    const cat = await catalogDb();
+    if ((await rows(cat, `SELECT 1 FROM incidents WHERE id = $1`, [id])).length) return reply.code(409).send({ error: "incident exists" });
+    await rows(cat, `INSERT INTO incidents(id, name, notes) VALUES ($1, $2, $3)`, [id, name.trim(), notes ?? null]);
+    await incidentDb(id); // creates data/incidents/<id>/incident.duckdb
+    return reply.code(201).send((await rows(cat, `SELECT * FROM incidents WHERE id = $1`, [id]))[0]);
+  });
+
+  app.get("/api/incidents", async () => rows(await catalogDb(), `SELECT * FROM incidents ORDER BY created_at DESC`));
+
+  app.get<{ Params: { id: string } }>("/api/incidents/:id", async (req, reply) => {
+    const cat = await catalogDb();
+    const inc = (await rows(cat, `SELECT * FROM incidents WHERE id = $1`, [req.params.id]))[0];
+    if (!inc) return reply.code(404).send({ error: "not found" });
+    const hosts = await rows(cat, `SELECT * FROM hosts WHERE incident_id = $1 ORDER BY hostname`, [inc.id]);
+    const acquisitions = await rows(cat, `SELECT a.* FROM acquisitions a JOIN hosts h ON h.id = a.host_id WHERE h.incident_id = $1 ORDER BY a.source_path`, [inc.id]);
+    return { ...inc, hosts, acquisitions };
+  });
+
+  app.post<{ Params: { id: string }; Body: { path?: string } }>("/api/incidents/:id/import", async (req, reply) => {
+    const cat = await catalogDb();
+    if (!(await rows(cat, `SELECT 1 FROM incidents WHERE id = $1`, [req.params.id])).length) return reply.code(404).send({ error: "not found" });
+    const p = req.body?.path;
+    if (!p || !path.isAbsolute(p)) return reply.code(400).send({ error: "absolute path required" });
+    if (!(await stat(p).then((s) => s.isDirectory(), () => false))) return reply.code(400).send({ error: "path does not exist or is not a directory" });
+    const jobId = randomUUID();
+    await rows(cat, `INSERT INTO jobs(id, incident_id, kind, status) VALUES ($1, $2, 'import', 'queued')`, [jobId, req.params.id]);
+    void enqueueImport(req.params.id, jobId, path.resolve(p));
+    return reply.code(202).send({ id: jobId });
+  });
+
+  app.get<{ Params: { id: string } }>("/api/incidents/:id/jobs", async (req) =>
+    rows(await catalogDb(), `SELECT * FROM jobs WHERE incident_id = $1 ORDER BY created_at DESC`, [req.params.id]));
+
   return app;
 }
