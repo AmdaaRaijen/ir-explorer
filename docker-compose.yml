@@ -5,12 +5,12 @@ services:
       dockerfile: apps/api/Dockerfile
     environment:
       IR_DATA_DIR: /app/data
-      IR_IMPORT_ROOTS: ${IR_IMPORT_ROOTS:-/app/fixtures}
+      IR_IMPORT_ROOTS: ${IR_IMPORT_ROOTS:-/app/fixtures,/evidence}
     volumes:
-      - ./data:/app/data
-      # - /path/to/evidence:/evidence:ro   # then IR_IMPORT_ROOTS=/evidence
+      - ${IR_DATA_HOST:-./data}:/app/data
+      - ${EVIDENCE_DIR:-./fixtures}:/evidence:ro
     ports:
-      - "4000:4000"
+      - "${API_HOST_PORT:-4000}:4000"
   web:
     build:
       context: .
@@ -20,4 +20,4 @@ services:
     depends_on:
       - api
     ports:
-      - "3000:3000"
+      - "${WEB_HOST_PORT:-3000}:3000"

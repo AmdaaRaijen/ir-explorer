@@ -3,6 +3,7 @@ import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { incidentDb, rows } from "../src/db.js";
+import { STEPS, pickStep } from "../src/discover.js";
 import { idle } from "../src/import.js";
 import { FIELDS } from "../src/kql.js";
 import { buildApp } from "../src/server.js";
@@ -210,5 +211,39 @@ describe("discover endpoints", () => {
     expect((await get("search", { q: `message:"'); DROP TABLE events; --"` })).body.total).toBe(0);
     expect((await get("search", {})).body.total).toBe(66);
     await app.close();
+  });
+});
+
+describe("histogram step selection", () => {
+  const buckets = (lo: number, hi: number) => {
+    const [, ms] = pickStep(lo, hi);
+    return Math.floor(hi / ms) - Math.floor(lo / ms) + 1;
+  };
+  const DAY = 86_400_000;
+  const t0 = Date.UTC(2026, 0, 1, 7, 13, 5);
+
+  it("the presets and the real 2018-2026 span land in 50-100 buckets", () => {
+    for (const span of [DAY, 7 * DAY, 30 * DAY, 8.3 * 365 * DAY]) {
+      const n = buckets(t0 - span, t0);
+      expect(n, `span ${span / DAY}d`).toBeGreaterThanOrEqual(50);
+      expect(n, `span ${span / DAY}d`).toBeLessThanOrEqual(100);
+    }
+  });
+
+  it("never exceeds 100 buckets for any span from 0 to 50 years, whatever the alignment", () => {
+    const worstRatio = Math.max(...STEPS.slice(1).map(([, ms], i) => ms / STEPS[i][1]));
+    for (let span = 0, k = 0; span < 50 * 365 * DAY; span = span * 1.07 + 997, k++) {
+      for (const off of [0, 1, 3_599_999, 86_399_999]) {
+        const n = buckets(t0 + off - span, t0 + off);
+        expect(n).toBeLessThanOrEqual(100);
+        if (span >= 200_000) expect(n).toBeGreaterThanOrEqual(Math.floor(100 / worstRatio) - 1); // coarse steps only where the ratio forces it
+      }
+    }
+  });
+
+  it("includes the intermediate steps", () => {
+    const names = STEPS.map(([n]) => n);
+    for (const n of ["10s", "15m", "6h", "2d"]) expect(names).toContain(n);
+    expect(STEPS.every(([, ms], i) => i === 0 || ms > STEPS[i - 1][1])).toBe(true);
   });
 });

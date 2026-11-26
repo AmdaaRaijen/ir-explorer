@@ -128,7 +128,7 @@ describe("url.decoded fallback", () => {
   it("is never NULL when url.original is set: lone invalid byte, mixed valid+invalid, bad escapes", async () => {
     const { ev } = await ingest(write("d.log", [l("/x%a5"), l("/caf%c3%a9%a5"), l("/ok%c3%a9"), l("/z?q=%zz%"), l(String.raw`/x\xa5`)].join("\n") + "\n"));
     const e = await ev();
-    expect(e.map((x) => x["url.decoded"])).toEqual(["/x¥", "/cafÃ©¥", "/oké", "/z?q=%zz%", "/x¥"]);
+    expect(e.map((x) => x["url.decoded"])).toEqual(["/x¥", "/café¥", "/oké", "/z?q=%zz%", "/x¥"]);
     expect(e.every((x) => x["url.original"] === null || x["url.decoded"] !== null)).toBe(true);
   });
 });

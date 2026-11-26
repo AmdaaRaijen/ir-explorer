@@ -1,15 +1,38 @@
 // Pure decode helpers shared by the api (url.decoded fallback) and the web decode tools. Log values are hostile:
 // everything here returns plain strings, callers must render them as text only.
 
-/** UTF-8 if the bytes are valid, otherwise latin1 (byte -> U+00XX) */
-export function bytesToText(b: Uint8Array): string {
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(b);
-  } catch {
-    let s = "";
-    for (const x of b) s += String.fromCharCode(x);
-    return s;
+/** length of the well-formed UTF-8 sequence starting at i (1 for ASCII), or 0 if the bytes there are not valid UTF-8 */
+function utf8Len(b: Uint8Array, i: number): number {
+  const c = b[i];
+  const cont = (k: number, lo = 0x80, hi = 0xbf) => i + k < b.length && b[i + k] >= lo && b[i + k] <= hi;
+  if (c < 0x80) return 1;
+  if (c >= 0xc2 && c <= 0xdf) return cont(1) ? 2 : 0;
+  if (c >= 0xe0 && c <= 0xef) {
+    const lo = c === 0xe0 ? 0xa0 : 0x80; // no overlongs
+    const hi = c === 0xed ? 0x9f : 0xbf; // no surrogates
+    return cont(1, lo, hi) && cont(2) ? 3 : 0;
   }
+  if (c >= 0xf0 && c <= 0xf4) {
+    const lo = c === 0xf0 ? 0x90 : 0x80;
+    const hi = c === 0xf4 ? 0x8f : 0xbf; // <= U+10FFFF
+    return cont(1, lo, hi) && cont(2) && cont(3) ? 4 : 0;
+  }
+  return 0;
+}
+
+/** per sequence: valid UTF-8 sequences are decoded as UTF-8, every other byte as latin1 (byte -> U+00XX) */
+export function bytesToText(b: Uint8Array): string {
+  let s = "";
+  const dec = new TextDecoder("utf-8");
+  for (let i = 0; i < b.length; ) {
+    const n = utf8Len(b, i);
+    if (n === 0) s += String.fromCharCode(b[i++]);
+    else {
+      s += dec.decode(b.subarray(i, i + n));
+      i += n;
+    }
+  }
+  return s;
 }
 
 const isHex2 = (s: string) => /^[0-9a-fA-F]{2}$/.test(s);

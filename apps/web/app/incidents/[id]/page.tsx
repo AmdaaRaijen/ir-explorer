@@ -2,104 +2,137 @@
 import type { IncidentDetail, Job } from "@ir/shared";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { ApiDown, Badge, Skeleton } from "../../components/Bits";
+import { api } from "../../lib/api";
 
 interface Preview {
   artifacts: { name: string; host: string; kind: string; acquiredAt: string | null; files: number }[];
   unmatched: string[];
 }
 
+const statusKind = (s: string) => (s === "done" ? "ok" : s === "failed" ? "err" : s === "running" ? "info" : "warn");
+const num = (n: number) => n.toLocaleString("en-US");
+
 export default function IncidentPage() {
   const { id } = useParams<{ id: string }>();
   const [inc, setInc] = useState<IncidentDetail | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [down, setDown] = useState(false);
   const [path, setPath] = useState("");
   const [err, setErr] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [off, setOff] = useState<Set<string>>(new Set()); // unchecked folder names, sent as `exclude`
 
-  const load = async () => {
-    const [a, b] = await Promise.all([fetch(`/api/incidents/${id}`), fetch(`/api/incidents/${id}/jobs`)]);
-    if (a.ok) setInc(await a.json());
-    if (b.ok) setJobs(await b.json());
-  };
+  const load = useCallback(async () => {
+    const [a, b] = await Promise.all([api<IncidentDetail>(`/api/incidents/${id}`), api<Job[]>(`/api/incidents/${id}/jobs`)]);
+    setDown(!a.ok && !!a.err.down);
+    if (a.ok) setInc(a.data);
+    if (b.ok) setJobs(b.data);
+  }, [id]);
   useEffect(() => {
     load();
     const t = setInterval(load, 2000); // polling is enough for v1
     return () => clearInterval(t);
-  }, [id]);
-
-  const post = (suffix: string, body: object) =>
-    fetch(`/api/incidents/${id}/import${suffix}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  }, [load]);
 
   async function runPreview(e: React.FormEvent) {
     e.preventDefault();
-    const r = await post("/preview", { path });
-    setErr(r.ok ? "" : (await r.json()).error);
-    setPreview(r.ok ? await r.json() : null);
+    const r = await api<Preview>(`/api/incidents/${id}/import/preview`, { body: { path } });
+    setErr(r.ok ? "" : r.err.error);
+    setPreview(r.ok ? r.data : null);
     setOff(new Set());
   }
 
   async function startImport() {
-    const r = await post("", { path, exclude: [...off] });
-    setErr(r.ok ? "" : (await r.json()).error);
+    const r = await api(`/api/incidents/${id}/import`, { body: { path, exclude: [...off] } });
+    setErr(r.ok ? "" : r.err.error);
     if (r.ok) setPreview(null);
     load();
   }
 
-  const toggle = (name: string) =>
-    setOff((o) => { const n = new Set(o); if (!n.delete(name)) n.add(name); return n; });
+  const toggle = (name: string) => setOff((o) => { const n = new Set(o); if (!n.delete(name)) n.add(name); return n; });
   const byHost = preview ? Object.entries(Object.groupBy(preview.artifacts, (a) => a.host)) : [];
+  const hostName = (hid: string) => inc?.hosts.find((h) => h.id === hid)?.hostname ?? hid;
 
-  if (!inc) return <p>Loading...</p>;
-  const host = (hid: string) => inc.hosts.find((h) => h.id === hid)?.hostname ?? hid;
+  if (!inc) return <main>{down ? <ApiDown onRetry={load} /> : <Skeleton />}</main>;
   return (
     <main>
-      <p><Link href="/">&larr; Incidents</Link></p>
       <h1>{inc.name}</h1>
-      <p><Link href={`/incidents/${id}/discover`}>Open Discover</Link></p>
+      {down && <ApiDown onRetry={load} />}
+      <p><Link className="btn primary" href={`/incidents/${id}/discover`}>Open Discover</Link></p>
+
+      <h2>Hosts</h2>
+      <div className="cards">
+        {inc.hosts.map((h) => (
+          <div key={h.id} className="card">
+            <div className="name mono">{h.hostname}</div>
+            <div className="muted">{h.acquisitions} acquisitions</div>
+            <div className="muted">{num(h.events)} events</div>
+          </div>
+        ))}
+        {inc.hosts.length === 0 && <div className="muted">No hosts yet. Import an evidence folder below.</div>}
+      </div>
+
+      <h2>Acquisitions</h2>
+      <table className="t">
+        <thead><tr><th>Host</th><th>Kind</th><th>Acquired at</th><th className="num">Files</th></tr></thead>
+        <tbody>
+          {inc.acquisitions.map((a) => (
+            <tr key={a.id}>
+              <td className="mono">{hostName(a.host_id)}</td><td className="mono">{a.kind}</td>
+              <td className="mono">{a.acquired_at?.slice(0, 19) ?? "-"}</td><td className="num mono">{num(a.files)}</td>
+            </tr>
+          ))}
+          {inc.acquisitions.length === 0 && <tr><td colSpan={4} className="empty">Nothing imported yet.</td></tr>}
+        </tbody>
+      </table>
+
       <h2>Import</h2>
-      <form onSubmit={runPreview}>
-        <input value={path} onChange={(e) => setPath(e.target.value)} placeholder="Absolute folder path on the server" size={60} required />{" "}
-        <button>Preview</button> <span style={{ color: "crimson" }}>{err}</span>
+      <form onSubmit={runPreview} className="row">
+        <input className="input mono" value={path} onChange={(e) => setPath(e.target.value)} placeholder="Absolute folder path on the server" aria-label="Evidence folder path" size={64} required />
+        <button className="btn">Preview</button>
+        {err && <span className="err-text" role="alert">{err}</span>}
       </form>
       {preview && (
-        <div>
+        <div className="panel" style={{ marginTop: 8 }}>
           {byHost.map(([host, arts]) => (
-            <table key={host} cellPadding={4}>
-              <caption style={{ textAlign: "left" }}><b>{host}</b></caption>
+            <table key={host} className="t" style={{ marginBottom: 8 }}>
+              <caption style={{ textAlign: "left", padding: "4px 0" }}><b className="mono">{host}</b></caption>
               <tbody>
                 {arts!.map((a) => (
                   <tr key={a.name}>
-                    <td><input type="checkbox" checked={!off.has(a.name)} onChange={() => toggle(a.name)} /></td>
-                    <td>{a.name}</td><td>{a.kind}</td><td>{a.acquiredAt ?? "-"}</td><td>{a.files} entries</td>
+                    <td style={{ width: 28 }}><input type="checkbox" aria-label={`Import ${a.name}`} checked={!off.has(a.name)} onChange={() => toggle(a.name)} /></td>
+                    <td className="mono">{a.name}</td><td>{a.kind}</td><td className="mono">{a.acquiredAt ?? "-"}</td><td className="num">{a.files} entries</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           ))}
-          {preview.unmatched.length > 0 && <p>Not recognised (ignored): {preview.unmatched.join(", ")}</p>}
-          <button onClick={startImport} disabled={off.size === preview.artifacts.length}>Import selected</button>
+          {preview.unmatched.length > 0 && <p className="muted">Not recognised (ignored): <span className="mono">{preview.unmatched.join(", ")}</span></p>}
+          <button className="btn primary" onClick={startImport} disabled={off.size === preview.artifacts.length}>Import selected</button>
         </div>
       )}
-      <h2>Hosts</h2>
-      <ul>{inc.hosts.map((h) => <li key={h.id}>{h.hostname}</li>)}</ul>
-      <h2>Acquisitions</h2>
-      <table cellPadding={4}>
-        <thead><tr><th>Host</th><th>Kind</th><th>Acquired</th><th>Source</th></tr></thead>
-        <tbody>
-          {inc.acquisitions.map((a) => (
-            <tr key={a.id}><td>{host(a.host_id)}</td><td>{a.kind}</td><td>{a.acquired_at ?? "-"}</td><td>{a.source_path}</td></tr>
-          ))}
-        </tbody>
-      </table>
+
       <h2>Jobs</h2>
-      <table cellPadding={4}>
-        <thead><tr><th>Created</th><th>Kind</th><th>Status</th><th>Progress</th><th>Error</th></tr></thead>
+      <table className="t">
+        <thead><tr><th>Created</th><th>Kind</th><th>Status</th><th style={{ width: 160 }}>Progress</th><th>Details</th></tr></thead>
         <tbody>
           {jobs.map((j) => (
-            <tr key={j.id}><td>{j.created_at}</td><td>{j.kind}</td><td>{j.status}</td><td>{j.progress}%</td><td>{j.error}</td></tr>
+            <tr key={j.id}>
+              <td className="mono">{j.created_at.slice(0, 19)}</td>
+              <td>{j.kind}</td>
+              <td><Badge kind={statusKind(j.status)}>{j.status}</Badge></td>
+              <td>
+                <div className="progress" role="progressbar" aria-valuenow={j.progress} aria-valuemin={0} aria-valuemax={100}><div style={{ width: `${j.progress}%` }} /></div>
+              </td>
+              <td>
+                {j.error && <div className="err-text">{j.error}</div>}
+                {j.log && <details><summary>log ({j.log.split("\n").length} lines)</summary><pre className="raw">{j.log}</pre></details>}
+              </td>
+            </tr>
           ))}
+          {jobs.length === 0 && <tr><td colSpan={5} className="empty">No jobs yet.</td></tr>}
         </tbody>
       </table>
     </main>

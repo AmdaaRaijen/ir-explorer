@@ -1,6 +1,8 @@
 import type { NextConfig } from "next";
 
 const config: NextConfig = {
+  // separate build output so `next build` / a second server never touches a running `next dev` (.next)
+  distDir: process.env.NEXT_DIST_DIR || ".next",
   transpilePackages: ["@ir/shared"], // shared exports runtime decode helpers as TS source
   agentRules: false, // stop next dev from writing AGENTS.md
   // evaluated at build time: set API_URL before `next build` (see apps/web/Dockerfile)

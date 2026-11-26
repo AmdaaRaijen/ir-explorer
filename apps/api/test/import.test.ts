@@ -77,6 +77,9 @@ describe("import end to end", () => {
 
     const d = (await app.inject({ url: "/api/incidents/sample-incident" })).json();
     expect(d.hosts.map((h: any) => h.hostname)).toEqual(["WEB01"]);
+    expect(d.hosts[0]).toMatchObject({ acquisitions: 6, events: 66 });
+    expect(d.acquisitions.every((a: any) => a.files > 0)).toBe(true);
+    expect((await app.inject({ url: "/api/incidents" })).json()).toMatchObject([{ id: "sample-incident", hosts: 1, events: 66 }]);
     expect(d.acquisitions.map((a: any) => a.kind).sort()).toEqual(["data_volatile", "etc_httpd_logs", "system", "tmp", "var_log", "var_www"]);
     await app.close();
   });

@@ -47,10 +47,15 @@ function filter(q: Q) {
 const count = async (db: Awaited<ReturnType<typeof incidentDb>>, where: string, params: unknown[]) =>
   Number((await rows(db, `SELECT count(*) AS n FROM events WHERE ${where}`, params as any[]))[0].n);
 
-const STEPS: [string, number][] = [
-  ["1s", 1e3], ["5s", 5e3], ["30s", 30e3], ["1m", 60e3], ["5m", 300e3], ["30m", 1800e3],
-  ["1h", 3600e3], ["3h", 3 * 3600e3], ["12h", 12 * 3600e3], ["1d", 86400e3], ["7d", 7 * 86400e3], ["30d", 30 * 86400e3],
+const S = 1e3, M = 60 * S, H = 60 * M, D = 24 * H;
+export const STEPS: [string, number][] = [
+  ["1s", S], ["2s", 2 * S], ["5s", 5 * S], ["10s", 10 * S], ["30s", 30 * S], ["1m", M], ["2m", 2 * M], ["5m", 5 * M], ["15m", 15 * M], ["30m", 30 * M],
+  ["1h", H], ["3h", 3 * H], ["6h", 6 * H], ["12h", 12 * H], ["1d", D], ["2d", 2 * D], ["7d", 7 * D], ["30d", 30 * D], ["60d", 60 * D], ["120d", 120 * D], ["365d", 365 * D],
 ];
+
+/** smallest step that gives at most 100 buckets over [lo, hi] (epoch ms); the last step is the fallback for absurd ranges */
+export const pickStep = (lo: number, hi: number) =>
+  STEPS.find(([, ms]) => Math.floor(hi / ms) - Math.floor(lo / ms) + 1 <= 100) ?? STEPS[STEPS.length - 1];
 
 export function registerDiscover(app: FastifyInstance) {
   app.register(async (s) => {
@@ -125,8 +130,7 @@ export function registerDiscover(app: FastifyInstance) {
       const from = req.query.from ? Date.parse(parseIso(req.query.from)!) : b.lo;
       const to = req.query.to ? Date.parse(parseIso(req.query.to)!) : b.hi;
       const lo = Math.min(from, b.lo), hi = Math.max(to, b.hi);
-      // smallest step that gives at most 100 buckets
-      const [interval, step] = STEPS.find(([, ms]) => Math.floor(hi / ms) - Math.floor(lo / ms) + 1 <= 100) ?? STEPS[STEPS.length - 1];
+      const [interval, step] = pickStep(lo, hi);
       const got = await rows(inc,
         `SELECT CAST(floor(CAST(epoch_ms("@timestamp") AS DOUBLE) / ${step}) AS DOUBLE) AS k, count(*) AS c FROM events WHERE ${f.where} AND "@timestamp" IS NOT NULL GROUP BY 1`,
         f.params as any[]);

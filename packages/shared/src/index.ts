@@ -9,7 +9,10 @@ export interface Job {
   id: string; incident_id: string; kind: string; status: JobStatus; progress: number;
   error: string | null; created_at: string; finished_at: string | null; log: string | null;
 }
-export interface IncidentDetail extends Incident { hosts: Host[]; acquisitions: Acquisition[] }
+export interface IncidentSummary extends Incident { hosts: number; events: number }
+export interface HostSummary extends Host { acquisitions: number; events: number }
+export interface AcquisitionSummary extends Acquisition { files: number }
+export interface IncidentDetail extends Incident { hosts: HostSummary[]; acquisitions: AcquisitionSummary[] }
 
 export * from "./decode"; // extensionless: Turbopack does not map .js to .ts
 

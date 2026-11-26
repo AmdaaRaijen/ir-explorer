@@ -1,40 +1,57 @@
 "use client";
 import type { ContextResult, EventRow } from "@ir/shared";
 import { base64Decode, hexDecode, urlDecode } from "@ir/shared";
-import { useEffect, useState } from "react";
-import { fmtTime, getJson } from "./util";
+import { useEffect, useRef, useState } from "react";
+import { CopyButton, Skeleton } from "../../../components/Bits";
+import { api } from "../../../lib/api";
+import { fmtTime, isInternal, tzName } from "./util";
 
 type Detail = EventRow & { host: { hostname: string } | null; file: { path: string } | null };
+type Tab = "Fields" | "Context" | "Raw" | "Decode";
+const TABS: Tab[] = ["Fields", "Context", "Raw", "Decode"];
 
 // Every value below comes from a log and is hostile: it is only ever rendered as React text nodes (never as HTML).
 
+function KV({ k, v, tz }: { k: string; v: string | number; tz: string }) {
+  const s = String(v);
+  return (
+    <>
+      <div className="k">{k}</div>
+      <div className="v">{k === "@timestamp" ? `${s}  (${fmtTime(s, tz)} ${tzName(tz)})` : s}</div>
+      <CopyButton text={s} />
+    </>
+  );
+}
+
 function DecodeTools({ detail }: { detail: Detail }) {
   const [text, setText] = useState("");
-  const [out, setOut] = useState("");
+  const [out, setOut] = useState<{ ok: boolean; s: string } | null>(null);
   const run = (fn: (s: string) => string) => {
     try {
-      setOut(fn(text));
+      setOut({ ok: true, s: fn(text) });
     } catch (e) {
-      setOut(`error: ${(e as Error).message}`);
+      setOut({ ok: false, s: (e as Error).message });
     }
   };
-  const fields = Object.entries(detail).filter(([k, v]) => typeof v === "string" && v !== "" && k !== "id");
+  const fields = Object.entries(detail).filter(([k, v]) => typeof v === "string" && v !== "" && k !== "id" && !k.endsWith("_id"));
   return (
-    <div style={{ marginTop: 8 }}>
-      <b>Decode</b>{" "}
-      <select value="" onChange={(e) => setText(String(detail[e.target.value] ?? ""))}>
-        <option value="">load a field value...</option>
-        {fields.map(([k]) => <option key={k} value={k}>{k}</option>)}
-      </select>{" "}
-      {/* mouse down would clear the selection before click reads it */}
-      <button onMouseDown={(e) => e.preventDefault()} onClick={() => setText(window.getSelection()?.toString() ?? "")}>use selected text</button>
-      <div>
-        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={2} style={{ width: "100%", fontFamily: "monospace" }} placeholder="text to decode" />
+    <div>
+      <div className="row" style={{ marginBottom: 6 }}>
+        <select className="select" value="" aria-label="Load a field value" onChange={(e) => setText(String(detail[e.target.value] ?? ""))}>
+          <option value="">Load a field value...</option>
+          {fields.map(([k]) => <option key={k} value={k}>{k}</option>)}
+        </select>
+        {/* mouse down would clear the selection before click reads it */}
+        <button className="btn" onMouseDown={(e) => e.preventDefault()} onClick={() => setText(window.getSelection()?.toString() ?? "")}>Use selected text</button>
       </div>
-      <button onClick={() => run(urlDecode)}>URL decode</button>{" "}
-      <button onClick={() => run(base64Decode)}>Base64 decode</button>{" "}
-      <button onClick={() => run(hexDecode)}>Hex decode</button>
-      {out !== "" && <pre style={{ background: "#f4f4f4", padding: 6, whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{out}</pre>}
+      <textarea className="input mono" value={text} onChange={(e) => setText(e.target.value)} rows={3} style={{ width: "100%" }} placeholder="Text to decode" aria-label="Text to decode" />
+      <div className="row" style={{ margin: "6px 0" }}>
+        <button className="btn" onClick={() => run(urlDecode)}>URL decode</button>
+        <button className="btn" onClick={() => run(base64Decode)}>Base64 decode</button>
+        <button className="btn" onClick={() => run(hexDecode)}>Hex decode</button>
+        {out?.ok && <CopyButton text={out.s} label="copy result" />}
+      </div>
+      {out && (out.ok ? <pre className="raw">{out.s}</pre> : <div className="err-text" role="alert">Error: {out.s}</div>)}
     </div>
   );
 }
@@ -43,43 +60,67 @@ export default function EventDetail({ incident, id, tz }: { incident: string; id
   const [d, setD] = useState<Detail | null>(null);
   const [ctx, setCtx] = useState<ContextResult | null>(null);
   const [err, setErr] = useState("");
+  const [tab, setTab] = useState<Tab>("Fields");
+  const box = useRef<HTMLDivElement>(null);
+  const cur = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const base = `/api/incidents/${incident}/events/${id}`;
-    getJson<Detail>(base).then((r) => (r.ok ? setD(r.data) : setErr(r.err.error)));
-    getJson<ContextResult>(`${base}/context?before=20&after=20`).then((r) => r.ok && setCtx(r.data));
+    api<Detail>(base).then((r) => (r.ok ? setD(r.data) : setErr(r.err.error)));
+    api<ContextResult>(`${base}/context?before=20&after=20`).then((r) => r.ok && setCtx(r.data));
   }, [incident, id]);
 
-  if (err) return <div style={{ color: "crimson" }}>{err}</div>;
-  if (!d) return <div>Loading...</div>;
-  const cell = { padding: "1px 8px 1px 0", verticalAlign: "top" } as const;
+  useEffect(() => {
+    if (tab === "Context" && box.current && cur.current) box.current.scrollTop = cur.current.offsetTop - box.current.clientHeight / 2;
+  }, [tab, ctx]);
+
+  if (err) return <div className="detail err-text">{err}</div>;
+  if (!d) return <div className="detail"><Skeleton rows={4} /></div>;
+  const main = Object.entries(d).filter(([k, v]) => v !== null && !isInternal(k) && k !== "message" && k !== "host" && k !== "file");
+  const internal = Object.entries(d).filter(([k, v]) => v !== null && isInternal(k));
+
   return (
-    <div style={{ padding: 8, background: "#fafafa", borderTop: "1px solid #ddd" }}>
-      <div>
-        <b>{d.host?.hostname ?? "?"}</b> : {d.file?.path ?? "?"} : line {d.line_no}
+    <div className="detail" onClick={(e) => e.stopPropagation()}>
+      <div className="muted" style={{ marginBottom: 6 }}>
+        <b className="mono" style={{ color: "var(--text)" }}>{d.host?.hostname ?? "?"}</b> : <span className="mono">{d.file?.path ?? "?"}</span> : line <span className="mono">{d.line_no}</span>
       </div>
-      <table style={{ fontSize: 13 }}>
-        <tbody>
-          {Object.entries(d).filter(([k, v]) => v !== null && k !== "host" && k !== "file").map(([k, v]) => (
-            <tr key={k}>
-              <td style={{ ...cell, color: "#555" }}>{k}</td>
-              <td style={{ ...cell, fontFamily: "monospace", wordBreak: "break-all" }}>{k === "@timestamp" ? `${String(v)} (${fmtTime(String(v), tz)})` : String(v)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <b>Raw message</b>
-      <pre style={{ whiteSpace: "pre-wrap", wordBreak: "break-all", margin: "2px 0 8px" }}>{String(d.message)}</pre>
-      <b>Context</b>
-      <div style={{ fontFamily: "monospace", fontSize: 12, maxHeight: 300, overflow: "auto", border: "1px solid #ddd" }}>
-        {ctx?.rows.map((r) => (
-          <div key={r.id} style={{ whiteSpace: "pre-wrap", wordBreak: "break-all", background: r.id === id ? "#ffe9a8" : undefined }}>
-            <span style={{ color: "#888", display: "inline-block", width: 60 }}>L{r.line_no}</span>
-            {r.message}
-          </div>
+      <div className="dtabs" role="tablist">
+        {TABS.map((t) => (
+          <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>{t}</button>
         ))}
       </div>
-      <DecodeTools detail={d} />
+
+      {tab === "Fields" && (
+        <>
+          <div className="kv">{main.map(([k, v]) => <KV key={k} k={k} v={v as string | number} tz={tz} />)}</div>
+          <details style={{ marginTop: 8 }}>
+            <summary>Internal ({internal.length})</summary>
+            <div className="kv" style={{ marginTop: 4 }}>{internal.map(([k, v]) => <KV key={k} k={k} v={v as string | number} tz={tz} />)}</div>
+          </details>
+        </>
+      )}
+
+      {tab === "Context" && (
+        !ctx ? <Skeleton rows={5} /> : (
+          <div className="ctx" ref={box} style={{ position: "relative" }}>
+            {ctx.rows.map((r) => (
+              <div key={r.id} ref={r.id === id ? cur : undefined} className={`ln${r.id === id ? " cur" : ""}`} aria-current={r.id === id ? "true" : undefined}>
+                <span className="no">L{r.line_no}</span>
+                <span className="tx">{r.message}</span>
+              </div>
+            ))}
+          </div>
+        )
+      )}
+
+      {tab === "Raw" && (
+        <>
+          <div style={{ marginBottom: 4 }}><CopyButton text={String(d.message ?? "")} label="copy line" /></div>
+          <pre className="raw">{String(d.message ?? "")}</pre>
+        </>
+      )}
+
+      {tab === "Decode" && <DecodeTools detail={d} />}
     </div>
   );
 }

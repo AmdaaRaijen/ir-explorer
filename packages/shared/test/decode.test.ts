@@ -5,7 +5,19 @@ describe("urlDecode", () => {
   it("decodes percent escapes and plus-as-space", () => expect(urlDecode("a+b%2Bc%20d%C3%A9")).toBe("a b+c dé"));
   it("keeps invalid escapes literal", () => expect(urlDecode("%zz%")).toBe("%zz%"));
   it("lone invalid byte falls back to latin1", () => expect(urlDecode("/x%a5")).toBe("/x¥"));
-  it("valid UTF-8 mixed with an invalid byte: whole string as latin1", () => expect(urlDecode("%c3%a9%a5")).toBe("Ã©¥"));
+  it("valid UTF-8 mixed with an invalid byte: per sequence", () => {
+    expect(urlDecode("%c3%a9%a5")).toBe("é¥");
+    expect(urlDecode("/caf%c3%a9%ff/%e2%82%ac")).toBe("/caféÿ/€");
+  });
+  it("decodes per sequence: truncated, overlong, surrogate and out-of-range sequences become latin1 bytes", () => {
+    expect(urlDecode("%c3")).toBe("Ã");
+    expect(urlDecode("%e2%82")).toBe("â");
+    expect(urlDecode("%c0%af")).toBe("À¯");
+    expect(urlDecode("%ed%a0%80")).toBe("í ");
+    expect(urlDecode("%f4%90%80%80")).toBe("ô");
+    expect(urlDecode("%f0%9f%98%80")).toBe("😀");
+    expect(urlDecode("%c3%28")).toBe("Ã(");
+  });
   it("never returns U+FFFD", () => expect(urlDecode("%ff%fe%00")).not.toContain("�"));
 });
 

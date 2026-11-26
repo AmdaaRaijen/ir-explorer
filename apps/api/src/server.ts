@@ -44,7 +44,15 @@ export function buildApp() {
     return reply.code(201).send((await rows(cat, `SELECT * FROM incidents WHERE id = $1`, [id]))[0]);
   });
 
-  app.get("/api/incidents", async () => rows(await catalogDb(), `SELECT * FROM incidents ORDER BY created_at DESC`));
+  app.get("/api/incidents", async () => {
+    const cat = await catalogDb();
+    const list = await rows(cat, `SELECT i.*, (SELECT count(*) FROM hosts h WHERE h.incident_id = i.id) AS hosts FROM incidents i ORDER BY created_at DESC`);
+    // shortcut: one count(*) per incident db; cache the counts if the incident list gets long
+    return Promise.all(list.map(async (i) => ({
+      ...i, hosts: Number(i.hosts),
+      events: Number((await rows(await incidentDb(i.id), `SELECT count(*) AS n FROM events`))[0].n),
+    })));
+  });
 
   app.get<{ Params: { id: string } }>("/api/incidents/:id", async (req, reply) => {
     const cat = await catalogDb();
@@ -52,7 +60,14 @@ export function buildApp() {
     if (!inc) return reply.code(404).send({ error: "not found" });
     const hosts = await rows(cat, `SELECT * FROM hosts WHERE incident_id = $1 ORDER BY hostname`, [inc.id]);
     const acquisitions = await rows(cat, `SELECT a.* FROM acquisitions a JOIN hosts h ON h.id = a.host_id WHERE h.incident_id = $1 ORDER BY a.source_path`, [inc.id]);
-    return { ...inc, hosts, acquisitions };
+    const inst = await incidentDb(inc.id);
+    const events = new Map((await rows(inst, `SELECT host_id AS k, count(*) AS n FROM events GROUP BY 1`)).map((r) => [r.k, Number(r.n)]));
+    const files = new Map((await rows(inst, `SELECT acquisition_id AS k, count(*) AS n FROM files GROUP BY 1`)).map((r) => [r.k, Number(r.n)]));
+    return {
+      ...inc,
+      hosts: hosts.map((h) => ({ ...h, acquisitions: acquisitions.filter((a) => a.host_id === h.id).length, events: events.get(h.id) ?? 0 })),
+      acquisitions: acquisitions.map((a) => ({ ...a, files: files.get(a.id) ?? 0 })),
+    };
   });
 
   type ImportReq = { Params: { id: string }; Body: { path?: string; exclude?: string[] } };

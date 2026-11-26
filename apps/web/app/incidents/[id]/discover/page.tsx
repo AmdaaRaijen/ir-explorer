@@ -1,14 +1,16 @@
 "use client";
-import type { EventRow, FieldsResult, HistogramResult, SearchResult, TopResult } from "@ir/shared";
-import type { Host } from "@ir/shared";
-import Link from "next/link";
+import type { EventRow, FieldsResult, HistogramResult, Host, SearchResult, TopResult } from "@ir/shared";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Fragment, Suspense, useCallback, useEffect, useState } from "react";
+import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ApiDown, Skeleton } from "../../../components/Bits";
+import { api, type ApiError } from "../../../lib/api";
 import EventDetail from "./Detail";
 import Histogram from "./Histogram";
-import { addTerm, fmtTime, getJson, tzLabel, type ApiError } from "./util";
+import { COMMON_FIELDS, TZS, addTerm, fmtTime, isInternal, parseLocal, statusClass, tzName } from "./util";
 
 const DAY = 86_400_000;
+const PRESETS = [["24h", "Last 24h", 1], ["7d", "Last 7d", 7], ["30d", "Last 30d", 30]] as const;
+const HINT = "status >= 400 AND ip:203.0.113.* AND NOT method:get";
 
 function Discover() {
   const { id } = useParams<{ id: string }>();
@@ -18,8 +20,10 @@ function Discover() {
   const q = sp.get("q") ?? "";
   const from = sp.get("from") ?? "";
   const to = sp.get("to") ?? "";
+  const all = sp.get("all") === "1"; // explicit "All data"; without it an empty range defaults to the last 30 days
   const host = sp.get("host") ?? "";
   const tz = sp.get("tz") ?? "";
+  const logScale = sp.get("log") === "1";
 
   // all view state lives in the URL
   const setParams = useCallback((patch: Record<string, string>) => {
@@ -29,13 +33,10 @@ function Discover() {
   }, [sp, router, pathname]);
 
   const [draft, setDraft] = useState(q);
-  const [fromD, setFromD] = useState(from);
-  const [toD, setToD] = useState(to);
-  const [tzD, setTzD] = useState(tz);
+  const [fromD, setFromD] = useState("");
+  const [toD, setToD] = useState("");
   useEffect(() => setDraft(q), [q]);
-  useEffect(() => setFromD(from), [from]);
-  useEffect(() => setToD(to), [to]);
-  useEffect(() => setTzD(tz), [tz]);
+  useEffect(() => { setFromD(from ? fmtTime(from, tz) : ""); setToD(to ? fmtTime(to, tz) : ""); }, [from, to, tz]);
 
   const [fields, setFields] = useState<FieldsResult["fields"]>([]);
   const [hosts, setHosts] = useState<Host[]>([]);
@@ -44,26 +45,45 @@ function Discover() {
   const [next, setNext] = useState<string | null>(null);
   const [hist, setHist] = useState<HistogramResult | null>(null);
   const [err, setErr] = useState<ApiError | null>(null);
+  const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState<string | null>(null);
+  const [topField, setTopField] = useState<string | null>(null);
   const [top, setTop] = useState<TopResult | null>(null);
+  const [fieldFilter, setFieldFilter] = useState("");
+  const [latest, setLatest] = useState<number | null>(null);
+  const [boot, setBoot] = useState(false); // false until the default range is resolved, so we never fire an unbounded query by accident
+  const [tick, setTick] = useState(0);
+  const qRef = useRef<HTMLInputElement>(null);
+  const rowRefs = useRef(new Map<string, HTMLTableRowElement>());
 
   const base = `/api/incidents/${id}/events`;
   const qs = (extra: Record<string, string> = {}) => new URLSearchParams({ q, from, to, host, ...extra }).toString();
 
   useEffect(() => {
-    getJson<FieldsResult>(`${base}/fields`).then((r) => r.ok && setFields(r.data.fields.filter((f) => f.name !== "@timestamp")));
-    fetch(`/api/incidents/${id}`).then((r) => r.json()).then((d) => setHosts(d.hosts ?? [])).catch(() => {});
-  }, [id, base]);
+    api<FieldsResult>(`${base}/fields`).then((r) => r.ok && setFields(r.data.fields));
+    api<{ hosts: Host[] }>(`/api/incidents/${id}`).then((r) => r.ok && setHosts(r.data.hosts));
+    api<{ max: string | null }>(`${base}/range`).then((r) => {
+      const max = r.ok && r.data.max ? Date.parse(r.data.max) : null;
+      setLatest(max);
+      if (max !== null && !from && !to && !all) setParams({ from: new Date(max - 30 * DAY).toISOString(), to: new Date(max).toISOString() });
+      setBoot(true);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
 
   useEffect(() => {
+    if (!boot) return;
     const ac = new AbortController();
     setOpen(null);
+    setTopField(null);
     setTop(null);
+    setLoading(true);
     (async () => {
       const [s, h] = await Promise.all([
-        getJson<SearchResult>(`${base}/search?${qs()}`, ac.signal),
-        getJson<HistogramResult>(`${base}/histogram?${qs()}`, ac.signal),
+        api<SearchResult>(`${base}/search?${qs()}`, { signal: ac.signal }),
+        api<HistogramResult>(`${base}/histogram?${qs()}`, { signal: ac.signal }),
       ]);
+      setLoading(false);
       if (!s.ok) { setErr(s.err); setRows([]); setTotal(null); setNext(null); setHist(null); return; }
       setErr(null);
       setRows(s.data.rows);
@@ -73,115 +93,169 @@ function Discover() {
     })().catch(() => {});
     return () => ac.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, q, from, to, host]);
+  }, [id, q, from, to, host, boot, tick]);
+
+  // keyboard: "/" focuses the query bar, Esc collapses the open row and returns focus to it
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      const typing = t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable;
+      if (e.key === "/" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); qRef.current?.focus(); qRef.current?.select(); }
+      else if (e.key === "Escape" && open) { const o = open; setOpen(null); rowRefs.current.get(o)?.focus(); }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open]);
 
   async function loadMore() {
     if (!next) return;
-    const r = await getJson<SearchResult>(`${base}/search?${qs({ after: next })}`);
+    const r = await api<SearchResult>(`${base}/search?${qs({ after: next })}`);
     if (r.ok) { setRows((x) => [...x, ...r.data.rows]); setNext(r.data.next); }
   }
 
-  async function preset(days: number | null) {
-    if (days === null) return setParams({ from: "", to: "" });
-    const r = await getJson<{ max: string | null }>(`${base}/range`);
-    if (!r.ok || !r.data.max) return;
-    const max = Date.parse(r.data.max);
-    setParams({ from: new Date(max - days * DAY).toISOString(), to: new Date(max).toISOString() });
-  }
+  const preset = (days: number) => latest !== null && setParams({ all: "", from: new Date(latest - days * DAY).toISOString(), to: new Date(latest).toISOString() });
+  const activePreset = all ? "all"
+    : latest !== null && from && to && Math.abs(Date.parse(to) - latest) < 2000
+      ? PRESETS.find(([, , d]) => Math.abs(Date.parse(to) - Date.parse(from) - d * DAY) < 2000)?.[0] ?? "custom"
+      : "custom";
 
-  async function showTop(field: string) {
-    const r = await getJson<TopResult>(`${base}/top?${qs({ field })}`);
+  const commitRange = (key: "from" | "to", text: string) => {
+    const iso = parseLocal(text, tz);
+    const cur = key === "from" ? from : to;
+    if (iso && iso !== cur) setParams({ [key]: iso, all: "" });
+    else { setFromD(from ? fmtTime(from, tz) : ""); setToD(to ? fmtTime(to, tz) : ""); }
+  };
+
+  async function toggleTop(field: string) {
+    if (topField === field) { setTopField(null); return; }
+    setTopField(field);
+    setTop(null);
+    const r = await api<TopResult>(`${base}/top?${qs({ field })}`);
     setTop(r.ok ? r.data : null);
   }
 
-  const cell = { padding: "2px 6px", whiteSpace: "nowrap" } as const;
+  const { common, other } = useMemo(() => {
+    const f = fieldFilter.trim().toLowerCase();
+    const visible = fields.filter((x) => x.name !== "@timestamp" && !isInternal(x.name) && x.name.toLowerCase().includes(f));
+    return {
+      common: COMMON_FIELDS.flatMap((n) => visible.filter((x) => x.name === n)),
+      other: visible.filter((x) => !COMMON_FIELDS.includes(x.name)).sort((a, b) => a.name.localeCompare(b.name)),
+    };
+  }, [fields, fieldFilter]);
+
   const caret = err && err.position !== null ? `${q}\n${" ".repeat(Math.min(err.position, q.length))}^ ${err.error}` : null;
+  const down = !!err?.down;
+
+  // a render function, not a component: a component defined here would remount (and lose focus) on every render
+  const fieldRow = (f: FieldsResult["fields"][number]) => (
+    <div key={f.name}>
+      <button className="field" aria-expanded={topField === f.name} onClick={() => toggleTop(f.name)} title={f.type}>{f.name}</button>
+      {topField === f.name && (
+        <div className="vals">
+          {!top || top.field !== f.name ? <Skeleton rows={3} /> : top.values.length === 0 ? <small>no values</small> : top.values.map((v) => (
+            <div key={v.value} className="val">
+              <button className="btn sm" title="Include" aria-label={`Include ${v.value}`} onClick={() => setParams({ q: addTerm(q, f.name, v.value, false) })}>+</button>
+              <button className="btn sm" title="Exclude" aria-label={`Exclude ${v.value}`} onClick={() => setParams({ q: addTerm(q, f.name, v.value, true) })}>-</button>
+              <span className="v" title={v.value}>{v.value.length > 80 ? v.value.slice(0, 80) + "..." : v.value}</span>
+              <span className="c">{v.count.toLocaleString("en-US")}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <main>
-      <p><Link href={`/incidents/${id}`}>&larr; Incident</Link></p>
-      <h1 style={{ margin: "0 0 8px" }}>Discover</h1>
-
-      <form onSubmit={(e) => { e.preventDefault(); setParams({ q: draft }); }}>
-        <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder='KQL, e.g. status >= 400 AND ip:192.0.2.* AND NOT method:get'
-          style={{ width: "70%", fontFamily: "monospace" }} spellCheck={false} />{" "}
-        <button>Search</button>
+      <form onSubmit={(e) => { e.preventDefault(); setParams({ q: draft }); }} className="qbar" role="search">
+        <input ref={qRef} className="input" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} autoComplete="off"
+          placeholder="Search events (KQL)" aria-label="Query" />
+        <button className="btn primary">Search</button>
       </form>
-      {err && <pre style={{ color: "crimson", margin: "4px 0" }}>{caret ?? err.error}</pre>}
+      <div className="hint">e.g. <code>{HINT}</code> &middot; press <kbd>/</kbd> to focus</div>
+      {err && !down && <div className="qerr" role="alert">{caret ?? err.error}</div>}
+      {down && <ApiDown onRetry={() => setTick((n) => n + 1)} />}
 
-      <div style={{ margin: "6px 0" }}>
-        <button onClick={() => preset(null)}>Whole incident</button>{" "}
-        <button onClick={() => preset(1)}>24h before latest</button>{" "}
-        <button onClick={() => preset(7)}>7d before latest</button>{" "}
-        from <input value={fromD} onChange={(e) => setFromD(e.target.value)} onBlur={() => fromD !== from && setParams({ from: fromD })}
-          onKeyDown={(e) => e.key === "Enter" && setParams({ from: fromD })} placeholder="2026-01-01T00:00:00Z" size={22} />{" "}
-        to <input value={toD} onChange={(e) => setToD(e.target.value)} onBlur={() => toD !== to && setParams({ to: toD })}
-          onKeyDown={(e) => e.key === "Enter" && setParams({ to: toD })} placeholder="2026-01-02T00:00:00Z" size={22} />{" "}
-        host <select value={host} onChange={(e) => setParams({ host: e.target.value })}>
-          <option value="">all</option>
+      <div className="toolbar">
+        {PRESETS.map(([key, label, days]) => (
+          <button key={key} className={`btn${activePreset === key ? " active" : ""}`} aria-pressed={activePreset === key} onClick={() => preset(days)} disabled={latest === null}>{label}</button>
+        ))}
+        <button className={`btn${all ? " active" : ""}`} aria-pressed={all} onClick={() => setParams({ all: "1", from: "", to: "" })}>All data</button>
+        {all || (!from && !to) ? (
+          <span className="muted">Range: all data</span>
+        ) : (
+          <>
+            <label>From <input className="input dt-in" value={fromD} onChange={(e) => setFromD(e.target.value)} onBlur={() => commitRange("from", fromD)} onKeyDown={(e) => e.key === "Enter" && commitRange("from", fromD)} aria-label="From" /></label>
+            <label>To <input className="input dt-in" value={toD} onChange={(e) => setToD(e.target.value)} onBlur={() => commitRange("to", toD)} onKeyDown={(e) => e.key === "Enter" && commitRange("to", toD)} aria-label="To" /></label>
+          </>
+        )}
+        <span className="spacer" />
+        <label>Host <select className="select" value={host} onChange={(e) => setParams({ host: e.target.value })}>
+          <option value="">All</option>
           {hosts.map((h) => <option key={h.id} value={h.id}>{h.hostname}</option>)}
-        </select>{" "}
-        tz <input value={tzD} onChange={(e) => setTzD(e.target.value)} onBlur={() => tzD !== tz && setParams({ tz: tzD })}
-          onKeyDown={(e) => e.key === "Enter" && setParams({ tz: tzD })} placeholder="+07:00" size={7} />
+        </select></label>
+        <label>Time zone <select className="select" value={tz} onChange={(e) => setParams({ tz: e.target.value })}>
+          {TZS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          {!TZS.some(([v]) => v === tz) && <option value={tz}>{tzName(tz)}</option>}
+        </select></label>
+        <button className={`btn${logScale ? " active" : ""}`} aria-pressed={logScale} onClick={() => setParams({ log: logScale ? "" : "1" })}>Log scale</button>
       </div>
 
-      <Histogram data={hist} tz={tz} onRange={(f, t) => setParams({ from: f, to: t })} />
+      <Histogram data={hist} tz={tz} log={logScale} loading={loading} onRange={(f, t) => setParams({ from: f, to: t, all: "" })} />
 
-      <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
-        <aside style={{ width: 230, flexShrink: 0, fontSize: 13 }}>
-          <b>Fields</b>
-          {fields.map((f) => (
-            <div key={f.name}>
-              <a href="#" onClick={(e) => { e.preventDefault(); showTop(f.name); }} title={f.type}>{f.name}</a>
-              {top?.field === f.name && (
-                <div style={{ marginLeft: 8 }}>
-                  {top.values.map((v) => (
-                    <div key={v.value} style={{ display: "flex", gap: 4 }}>
-                      <button title="include" onClick={() => setParams({ q: addTerm(q, f.name, v.value, false) })}>+</button>
-                      <button title="exclude" onClick={() => setParams({ q: addTerm(q, f.name, v.value, true) })}>-</button>
-                      <span style={{ wordBreak: "break-all" }}>{v.value.length > 60 ? v.value.slice(0, 60) + "..." : v.value}</span>
-                      <small style={{ color: "#666" }}>{v.count}</small>
-                    </div>
-                  ))}
-                  {top.values.length === 0 && <small>no values</small>}
-                </div>
-              )}
-            </div>
-          ))}
+      <div className="layout">
+        <aside className="side" aria-label="Fields">
+          <input className="input" style={{ width: "100%" }} value={fieldFilter} onChange={(e) => setFieldFilter(e.target.value)} placeholder="Filter fields" aria-label="Filter fields" />
+          <h3>Common</h3>
+          {common.map(fieldRow)}
+          {other.length > 0 && <h3>Other</h3>}
+          {other.map(fieldRow)}
+          {common.length + other.length === 0 && <small>No matching fields</small>}
         </aside>
 
-        <section style={{ flex: 1, minWidth: 0 }}>
-          <div>{total === null ? "" : `${total} events`} <small>(times in {tzLabel(tz)})</small></div>
-          <table style={{ borderCollapse: "collapse", width: "100%", fontSize: 13 }}>
+        <section style={{ minWidth: 0 }} aria-busy={loading}>
+          <div className="summary">
+            <span>{total === null ? (loading ? "Loading..." : "") : `${total.toLocaleString("en-US")} events`}{rows.length > 0 && total !== null ? ` (showing ${rows.length.toLocaleString("en-US")})` : ""}</span>
+            <span>Times in {tzName(tz)}</span>
+          </div>
+          <table className="dt" style={{ opacity: loading && rows.length ? 0.6 : 1 }}>
+            <colgroup><col style={{ width: 160 }} /><col style={{ width: 140 }} /><col style={{ width: 72 }} /><col style={{ width: 64 }} /><col style={{ width: 84 }} /><col /></colgroup>
             <thead>
-              <tr style={{ textAlign: "left", borderBottom: "1px solid #aaa" }}>
-                <th style={cell}>Time</th><th style={cell}>source.ip</th><th style={cell}>method</th><th style={cell}>status</th><th style={cell}>bytes</th><th style={cell}>url.decoded</th>
+              <tr>
+                <th>Time ({tzName(tz)})</th><th>source.ip</th><th>method</th><th className="right">status</th><th className="right">bytes</th><th>url.decoded</th>
               </tr>
             </thead>
             <tbody>
               {rows.map((r) => {
                 const rid = String(r.id);
+                const url = r["url.decoded"];
+                const unparsed = String(r["event.dataset"] ?? "").endsWith(".unparsed");
+                const bytes = r["http.response.body.bytes"];
                 return (
                   <Fragment key={rid}>
-                    <tr onClick={() => setOpen(open === rid ? null : rid)} style={{ cursor: "pointer", borderBottom: "1px solid #eee", background: open === rid ? "#eef4ff" : undefined }}>
-                      <td style={cell}>{fmtTime(r["@timestamp"], tz)}</td>
-                      <td style={cell}>{r["source.ip"]}</td>
-                      <td style={cell}>{r["http.request.method"]}</td>
-                      <td style={cell}>{r["http.response.status_code"]}</td>
-                      <td style={cell}>{r["http.response.body.bytes"]}</td>
-                      <td style={{ ...cell, maxWidth: 0, width: "100%", overflow: "hidden", textOverflow: "ellipsis", fontFamily: "monospace" }} title={String(r["url.decoded"] ?? r.message ?? "")}>
-                        {r["url.decoded"] ?? <i>{String(r.message ?? "").slice(0, 200)}</i>}
+                    <tr className="ev" tabIndex={0} aria-expanded={open === rid} ref={(el) => { if (el) rowRefs.current.set(rid, el); else rowRefs.current.delete(rid); }}
+                      onClick={() => setOpen(open === rid ? null : rid)}
+                      onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) setOpen(open === rid ? null : rid); }}>
+                      <td>{fmtTime(r["@timestamp"], tz)}</td>
+                      <td>{r["source.ip"]}</td>
+                      <td>{r["http.request.method"]}</td>
+                      <td className={`right ${statusClass(r["http.response.status_code"])}`}>{r["http.response.status_code"]}</td>
+                      <td className="right">{typeof bytes === "number" ? bytes.toLocaleString("en-US") : ""}</td>
+                      <td title={typeof url === "string" ? url : undefined}>
+                        {typeof url === "string" ? url : <span className="noreq">{unparsed ? "(unparsed line)" : "(no request)"}</span>}
                       </td>
                     </tr>
-                    {open === rid && (
-                      <tr><td colSpan={6} style={{ padding: 0 }}><EventDetail incident={id} id={rid} tz={tz} /></td></tr>
-                    )}
+                    {open === rid && <tr><td colSpan={6} style={{ padding: 0 }}><EventDetail incident={id} id={rid} tz={tz} /></td></tr>}
                   </Fragment>
                 );
               })}
             </tbody>
           </table>
-          {next && <p><button onClick={loadMore}>Load more</button></p>}
+          {loading && rows.length === 0 && <Skeleton rows={10} />}
+          {!loading && !err && rows.length === 0 && (
+            <div className="empty">No events match<br /><code>{q || "(empty query)"}</code><br /><small>in the selected time range and host. Try All data.</small></div>
+          )}
+          {next && <p><button className="btn" onClick={loadMore}>Load more</button></p>}
         </section>
       </div>
     </main>
@@ -189,5 +263,5 @@ function Discover() {
 }
 
 export default function Page() {
-  return <Suspense fallback={<p>Loading...</p>}><Discover /></Suspense>;
+  return <Suspense fallback={<Skeleton />}><Discover /></Suspense>;
 }
