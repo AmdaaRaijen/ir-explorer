@@ -5,6 +5,7 @@ import path from "node:path";
 import { catalogDb, hid, incidentDb, rows } from "./db.js";
 import { dedupeRotations, ingestAccessLog, isAccessLogPath } from "./access.js";
 import { parseListing, type ListingEntry } from "./listing.js";
+import { resolveIncident } from "./resolve.js";
 
 export interface Artifact { host: string; acquiredAt: string | null; kind: string; dir: string }
 
@@ -155,13 +156,16 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
   }
 }
 
-export async function runImport(incidentId: string, jobId: string, root: string, exclude: string[] = []) {
-  const cat = await catalogDb();
+function jobUpdater(jobId: string) {
   const lines: string[] = [];
-  const log = (s: string) => lines.push(s);
-  const upd = (status: string, progress: number, error: string | null = null) =>
-    rows(cat, `UPDATE jobs SET status = $1, progress = $2, error = $3, log = $4, finished_at = CASE WHEN $1 IN ('done','failed') THEN now() END WHERE id = $5`,
+  const upd = async (status: string, progress: number, error: string | null = null) =>
+    rows(await catalogDb(), `UPDATE jobs SET status = $1, progress = $2, error = $3, log = $4, finished_at = CASE WHEN $1 IN ('done','failed') THEN now() END WHERE id = $5`,
       [status, progress, error, lines.join("\n"), jobId]);
+  return { log: (s: string) => lines.push(s), upd };
+}
+
+export async function runImport(incidentId: string, jobId: string, root: string, exclude: string[] = []) {
+  const { log, upd } = jobUpdater(jobId);
   try {
     const arts = await scanArtifacts(root, exclude);
     if (!arts.length) throw new Error("no artifact folders (<HOST>_<timestamp>_<kind>) found");
@@ -169,8 +173,25 @@ export async function runImport(incidentId: string, jobId: string, root: string,
     let i = 0;
     for (const a of arts) {
       await importAcquisition(incidentId, a, log);
-      await upd("running", Math.round((++i / arts.length) * 100));
+      await upd("running", Math.round((++i / arts.length) * 90));
     }
+    try {
+      await resolveIncident(incidentId, log); // a resolver bug must not turn a good import into a failed one: it goes to the job log
+    } catch (e) {
+      log(`resolver failed: ${(e as Error).message ?? e}`);
+    }
+    await upd("done", 100);
+  } catch (e) {
+    await upd("failed", 0, String((e as Error).message ?? e));
+  }
+}
+
+/** re-run the vhost parser and the resolver only */
+export async function runResolve(incidentId: string, jobId: string) {
+  const { log, upd } = jobUpdater(jobId);
+  try {
+    await upd("running", 10);
+    await resolveIncident(incidentId, log);
     await upd("done", 100);
   } catch (e) {
     await upd("failed", 0, String((e as Error).message ?? e));
@@ -182,9 +203,11 @@ export const failInterruptedJobs = async () =>
 
 // one job at a time per incident: chain onto the previous job's promise
 const queues = new Map<string, Promise<unknown>>();
-export function enqueueImport(incidentId: string, jobId: string, root: string, exclude: string[] = []) {
-  const next = (queues.get(incidentId) ?? Promise.resolve()).then(() => runImport(incidentId, jobId, root, exclude));
+function enqueue(incidentId: string, run: () => Promise<void>) {
+  const next = (queues.get(incidentId) ?? Promise.resolve()).then(run);
   queues.set(incidentId, next);
   return next;
 }
+export const enqueueImport = (incidentId: string, jobId: string, root: string, exclude: string[] = []) => enqueue(incidentId, () => runImport(incidentId, jobId, root, exclude));
+export const enqueueResolve = (incidentId: string, jobId: string) => enqueue(incidentId, () => runResolve(incidentId, jobId));
 export const idle = (incidentId: string) => queues.get(incidentId) ?? Promise.resolve();

@@ -27,10 +27,12 @@ export default function TopBar() {
   const { id } = useParams<{ id?: string }>();
   const path = usePathname();
   const [name, setName] = useState<string | null>(null);
+  const [hostId, setHostId] = useState<string | null>(null);
   useEffect(() => {
     setName(null);
+    setHostId(null);
     if (!id) return;
-    api<{ name: string }>(`/api/incidents/${id}`).then((r) => r.ok && setName(r.data.name)).catch(() => {});
+    api<{ name: string; hosts: { id: string }[] }>(`/api/incidents/${id}`).then((r) => { if (r.ok) { setName(r.data.name); setHostId(r.data.hosts[0]?.id ?? null); } }).catch(() => {});
   }, [id]);
 
   return (
@@ -44,7 +46,11 @@ export default function TopBar() {
         <nav className="tabs" aria-label="Incident sections">
           <Link href={`/incidents/${id}`} aria-current={path === `/incidents/${id}` ? "page" : undefined}>Overview</Link>
           <Link href={`/incidents/${id}/discover`} aria-current={path?.endsWith("/discover") ? "page" : undefined}>Discover</Link>
-          <span aria-disabled="true" title="M3">Source</span>
+          {hostId ? (
+            <Link href={`/incidents/${id}/source/${hostId}`} aria-current={path?.includes("/source/") ? "page" : undefined}>Source</Link>
+          ) : (
+            <span aria-disabled="true" title="Import evidence first">Source</span>
+          )}
         </nav>
       )}
       <div className="spacer" />

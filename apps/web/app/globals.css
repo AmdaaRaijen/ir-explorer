@@ -174,3 +174,18 @@ table.dt td.right, table.dt th.right { text-align: right; }
 .ctx .ln.cur { background: var(--accent-tint); }
 .raw { font: 13px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 8px; margin: 0; }
 details > summary { cursor: pointer; color: var(--muted); }
+
+/* source page */
+.srclayout { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 14px; align-items: start; }
+.tree { font: 13px var(--mono); }
+.tn { display: flex; align-items: center; gap: 2px; border-radius: 3px; }
+.tn.sel { background: var(--accent-tint); }
+.tw { flex: none; width: 18px; background: none; border: 0; color: var(--muted); font: inherit; cursor: pointer; padding: 0; }
+.tl { flex: 1; min-width: 0; text-align: left; background: none; border: 0; color: var(--text); font: inherit; cursor: pointer; padding: 1px 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl:hover { text-decoration: underline; }
+.tl.dim { color: var(--muted); font-style: italic; }
+.hl-line { background: color-mix(in srgb, var(--warn) 30%, transparent); }
+.hl-gutter { background: var(--warn); width: 3px !important; margin-left: 3px; }
+.badge.muted { color: var(--muted); background: var(--surface-2); }
+.codecell { display: flex; gap: 6px; align-items: center; overflow: hidden; }
+.codecell a, .codecell .lbl { overflow: hidden; text-overflow: ellipsis; }

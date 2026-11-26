@@ -8,3 +8,4 @@ data/
 next-env.d.ts
 *.tsbuildinfo
 .next-*/
+apps/web/public/monaco/

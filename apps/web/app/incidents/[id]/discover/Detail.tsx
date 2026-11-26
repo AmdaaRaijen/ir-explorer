@@ -4,6 +4,7 @@ import { base64Decode, hexDecode, urlDecode } from "@ir/shared";
 import { useEffect, useRef, useState } from "react";
 import { CopyButton, Skeleton } from "../../../components/Bits";
 import { api } from "../../../lib/api";
+import CodeLink from "./CodeLink";
 import { fmtTime, isInternal, tzName } from "./util";
 
 type Detail = EventRow & { host: { hostname: string } | null; file: { path: string } | null };
@@ -92,7 +93,9 @@ export default function EventDetail({ incident, id, tz }: { incident: string; id
 
       {tab === "Fields" && (
         <>
-          <div className="kv">{main.map(([k, v]) => <KV key={k} k={k} v={v as string | number} tz={tz} />)}</div>
+          <div className="kv">
+            {d["ir.code.method"] && <><div className="k">resolved to</div><div className="v"><CodeLink row={d} incident={incident} /></div><span /></>}
+            {main.map(([k, v]) => <KV key={k} k={k} v={v as string | number} tz={tz} />)}</div>
           <details style={{ marginTop: 8 }}>
             <summary>Internal ({internal.length})</summary>
             <div className="kv" style={{ marginTop: 4 }}>{internal.map(([k, v]) => <KV key={k} k={k} v={v as string | number} tz={tz} />)}</div>

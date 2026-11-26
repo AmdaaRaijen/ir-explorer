@@ -4,6 +4,7 @@ import { useParams, usePathname, useRouter, useSearchParams } from "next/navigat
 import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiDown, Skeleton } from "../../../components/Bits";
 import { api, type ApiError } from "../../../lib/api";
+import CodeLink from "./CodeLink";
 import EventDetail from "./Detail";
 import Histogram from "./Histogram";
 import { COMMON_FIELDS, TZS, addTerm, fmtTime, isInternal, parseLocal, statusClass, tzName } from "./util";
@@ -219,10 +220,10 @@ function Discover() {
             <span>Times in {tzName(tz)}</span>
           </div>
           <table className="dt" style={{ opacity: loading && rows.length ? 0.6 : 1 }}>
-            <colgroup><col style={{ width: 160 }} /><col style={{ width: 140 }} /><col style={{ width: 72 }} /><col style={{ width: 64 }} /><col style={{ width: 84 }} /><col /></colgroup>
+            <colgroup><col style={{ width: 160 }} /><col style={{ width: 140 }} /><col style={{ width: 72 }} /><col style={{ width: 64 }} /><col style={{ width: 84 }} /><col style={{ width: 250 }} /><col /></colgroup>
             <thead>
               <tr>
-                <th>Time ({tzName(tz)})</th><th>source.ip</th><th>method</th><th className="right">status</th><th className="right">bytes</th><th>url.decoded</th>
+                <th>Time ({tzName(tz)})</th><th>source.ip</th><th>method</th><th className="right">status</th><th className="right">bytes</th><th>code</th><th>url.decoded</th>
               </tr>
             </thead>
             <tbody>
@@ -241,11 +242,12 @@ function Discover() {
                       <td>{r["http.request.method"]}</td>
                       <td className={`right ${statusClass(r["http.response.status_code"])}`}>{r["http.response.status_code"]}</td>
                       <td className="right">{typeof bytes === "number" ? bytes.toLocaleString("en-US") : ""}</td>
+                      <td><CodeLink row={r} incident={id} /></td>
                       <td title={typeof url === "string" ? url : undefined}>
                         {typeof url === "string" ? url : <span className="noreq">{unparsed ? "(unparsed line)" : "(no request)"}</span>}
                       </td>
                     </tr>
-                    {open === rid && <tr><td colSpan={6} style={{ padding: 0 }}><EventDetail incident={id} id={rid} tz={tz} /></td></tr>}
+                    {open === rid && <tr><td colSpan={7} style={{ padding: 0 }}><EventDetail incident={id} id={rid} tz={tz} /></td></tr>}
                   </Fragment>
                 );
               })}

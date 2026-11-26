@@ -1,0 +1,5 @@
+<VirtualHost *:443>
+    ServerName shop.example.test
+    DocumentRoot /var/www/old/shop
+    CustomLog logs/shop_access.log combined
+</VirtualHost>

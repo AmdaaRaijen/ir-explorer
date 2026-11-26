@@ -57,6 +57,14 @@ export const STEPS: [string, number][] = [
 export const pickStep = (lo: number, hi: number) =>
   STEPS.find(([, ms]) => Math.floor(hi / ms) - Math.floor(lo / ms) + 1 <= 100) ?? STEPS[STEPS.length - 1];
 
+/** add the (virtual) `ir.code.path` of the resolved file, so the UI can link to the Source page without another request per row */
+async function attachCodePath(inc: Awaited<ReturnType<typeof incidentDb>>, list: Record<string, any>[]) {
+  const ids = [...new Set(list.map((r) => r["ir.code.file_id"]).filter((x): x is string => !!x))];
+  if (!ids.length) return;
+  const paths = new Map((await rows<{ id: string; path: string }>(inc, `SELECT id, path FROM files WHERE id IN (${ids.map(() => "?").join(", ")})`, ids)).map((r) => [r.id, r.path]));
+  for (const r of list) if (r["ir.code.file_id"]) r["ir.code.path"] = paths.get(r["ir.code.file_id"]) ?? null;
+}
+
 export function registerDiscover(app: FastifyInstance) {
   app.register(async (s) => {
     s.setErrorHandler((err: Error, _req, reply) => {
@@ -110,6 +118,7 @@ export function registerDiscover(app: FastifyInstance) {
       const got = await rows<Record<string, any>>(
         inc, `SELECT ${SELECT_ALL} FROM events WHERE ${where} ORDER BY "@timestamp" DESC NULLS LAST, id LIMIT ${limit + 1}`, params as any[]);
       const page = got.slice(0, limit);
+      await attachCodePath(inc, page);
       const last = page[page.length - 1];
       return {
         rows: page,
@@ -157,6 +166,7 @@ export function registerDiscover(app: FastifyInstance) {
       if (!e) return reply.code(404).send({ error: "not found" });
       const [file] = await rows(inc, `SELECT id, path, acquisition_id FROM files WHERE id = ?`, [e.file_id]);
       const [host] = await rows(await catalogDb(), `SELECT id, hostname FROM hosts WHERE id = ?`, [e.host_id]);
+      await attachCodePath(inc, [e]);
       return { ...e, host: host ?? null, file: file ?? null };
     });
 

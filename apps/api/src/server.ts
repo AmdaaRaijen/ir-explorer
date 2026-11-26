@@ -4,21 +4,9 @@ import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { catalogDb, closeDbs, incidentDb, rows } from "./db.js";
 import { registerDiscover } from "./discover.js";
-import { enqueueImport, previewArtifacts } from "./import.js";
-
-const REPO_FIXTURES = path.resolve(import.meta.dirname, "../../../fixtures");
-
-/** no auth in v1: only dirs under IR_IMPORT_ROOTS (comma-separated, default: repo fixtures/) may be imported */
-async function inImportRoots(real: string) {
-  const roots = process.env.IR_IMPORT_ROOTS ? process.env.IR_IMPORT_ROOTS.split(",").map((r) => r.trim()).filter(path.isAbsolute) : [REPO_FIXTURES];
-  for (const r of roots) {
-    const rr = await realpath(r).catch(() => null);
-    if (!rr) continue;
-    const rel = path.relative(rr, real);
-    if (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel)) return true;
-  }
-  return false;
-}
+import { inImportRoots } from "./roots.js";
+import { enqueueImport, enqueueResolve, previewArtifacts } from "./import.js";
+import { registerSource } from "./source.js";
 
 const lstatDir = (p: string) => stat(p).then((s) => s.isDirectory(), () => false);
 
@@ -30,6 +18,7 @@ export function buildApp() {
   app.addHook("onClose", closeDbs);
 
   registerDiscover(app);
+  registerSource(app);
   app.get("/api/health", async () => ({ ok: true }));
 
   app.post<{ Body: { name?: string; id?: string; notes?: string } }>("/api/incidents", async (req, reply) => {
@@ -98,6 +87,15 @@ export function buildApp() {
     const jobId = randomUUID();
     await rows(ok.cat, `INSERT INTO jobs(id, incident_id, kind, status) VALUES ($1, $2, 'import', 'queued')`, [jobId, req.params.id]);
     void enqueueImport(req.params.id, jobId, ok.real, ok.exclude);
+    return reply.code(202).send({ id: jobId });
+  });
+
+  app.post<{ Params: { id: string } }>("/api/incidents/:id/resolve", async (req, reply) => {
+    const cat = await catalogDb();
+    if (!(await rows(cat, `SELECT 1 FROM incidents WHERE id = $1`, [req.params.id])).length) return reply.code(404).send({ error: "not found" });
+    const jobId = randomUUID();
+    await rows(cat, `INSERT INTO jobs(id, incident_id, kind, status) VALUES ($1, $2, 'resolve', 'queued')`, [jobId, req.params.id]);
+    void enqueueResolve(req.params.id, jobId);
     return reply.code(202).send({ id: jobId });
   });
 

@@ -33,10 +33,10 @@ export function addTerm(q: string, field: string, value: string, negate: boolean
 
 export const COMMON_FIELDS = [
   "source.ip", "http.request.method", "http.response.status_code", "url.path", "url.decoded",
-  "user_agent.original", "http.request.referrer", "event.dataset",
+  "user_agent.original", "http.request.referrer", "event.dataset", "ir.code.symbol", "ir.code.method",
 ];
 /** internal columns: hidden from the sidebar, shown under "Internal" in the expanded row */
-export const isInternal = (name: string) => ["id", "host_id", "acquisition_id", "file_id", "line_no"].includes(name) || name.startsWith("ir.");
+export const isInternal = (name: string) => ["id", "host_id", "acquisition_id", "file_id", "line_no", "ir.vhost_id", "ir.code.file_id", "ir.code.line", "ir.code.path"].includes(name);
 
 /** class for an HTTP status; the number is always printed next to it, colour is only a hint */
 export const statusClass = (s: unknown) => (typeof s === "number" && s >= 200 && s < 600 ? `st-${Math.floor(s / 100)}` : "");

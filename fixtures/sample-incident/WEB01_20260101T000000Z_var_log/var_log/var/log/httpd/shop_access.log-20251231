@@ -1,10 +1,10 @@
-203.0.113.5 - alice [01/Jan/2026:07:00:03 +0700] "POST /shop/search.php?q=red+shoes&page=2 HTTP/1.1" 200 512 "http://shop.example.test/" "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0"
-192.0.2.10 - - [01/Jan/2026:07:00:40 +0700] "GET /shop/uploads/shell.php?cmd=id HTTP/1.1" 200 513 "http://shop.example.test/" "curl/8.4.0"
-192.0.2.77 - - [01/Jan/2026:07:01:17 +0700] "POST /shop/missing.php HTTP/1.1" 404 514 "http://shop.example.test/" "-"
+203.0.113.5 - alice [01/Jan/2026:07:00:03 +0700] "POST /search.php?q=red+shoes&page=2 HTTP/1.1" 200 512 "http://shop.example.test/" "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0"
+192.0.2.10 - - [01/Jan/2026:07:00:40 +0700] "GET /uploads/shell.php?cmd=id HTTP/1.1" 200 513 "http://shop.example.test/" "curl/8.4.0"
+192.0.2.77 - - [01/Jan/2026:07:01:17 +0700] "POST /missing.php HTTP/1.1" 404 514 "http://shop.example.test/" "-"
 198.51.100.23 - - [01/Jan/2026:07:01:54 +0700] "GET / HTTP/1.1" 200 515
-203.0.113.5 - - [01/Jan/2026:07:02:31 +0700] "POST /shop/index.php HTTP/1.1" 200 516 "http://shop.example.test/" "curl/8.4.0"
-192.0.2.10 - - [01/Jan/2026:07:03:08 +0700] "GET /shop/login.php?next=%2Fshop%2Fcart HTTP/1.1" 302 517 "http://shop.example.test/" "-"
-192.0.2.77 - - [01/Jan/2026:07:03:45 +0700] "POST /shop/search.php?q=red+shoes&page=2 HTTP/1.1" 200 518 "http://shop.example.test/" "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0"
-198.51.100.23 - alice [01/Jan/2026:07:04:22 +0700] "GET /shop/uploads/shell.php?cmd=id HTTP/1.1" 200 519 "http://shop.example.test/" "curl/8.4.0"
-203.0.113.5 - - [01/Jan/2026:07:04:59 +0700] "GET /shop/missing.php HTTP/1.1" 404 -
+203.0.113.5 - - [01/Jan/2026:07:02:31 +0700] "POST /index.php HTTP/1.1" 200 516 "http://shop.example.test/" "curl/8.4.0"
+192.0.2.10 - - [01/Jan/2026:07:03:08 +0700] "GET /login.php?next=%2Fcart HTTP/1.1" 302 517 "http://shop.example.test/" "-"
+192.0.2.77 - - [01/Jan/2026:07:03:45 +0700] "POST /search.php?q=red+shoes&page=2 HTTP/1.1" 200 518 "http://shop.example.test/" "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0"
+198.51.100.23 - alice [01/Jan/2026:07:04:22 +0700] "GET /uploads/shell.php?cmd=id HTTP/1.1" 200 519 "http://shop.example.test/" "curl/8.4.0"
+203.0.113.5 - - [01/Jan/2026:07:04:59 +0700] "GET /missing.php HTTP/1.1" 404 -
 192.0.2.10 - - [01/Jan/2026:07:05:36 +0700] "GET / HTTP/1.1" 200 521 "http://shop.example.test/" "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0"

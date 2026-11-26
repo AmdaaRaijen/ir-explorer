@@ -21,6 +21,8 @@ const CATALOG = [
 ];
 
 const INCIDENT = [
+  // aliases / server_aliases / access_logs / directory_index hold JSON text (arrays); access_logs are resolved absolute paths before symlink handling
+  `CREATE TABLE IF NOT EXISTS vhosts(id VARCHAR, host_id VARCHAR, server_name VARCHAR, server_aliases VARCHAR, document_root VARCHAR, access_logs VARCHAR, error_log VARCHAR, aliases VARCHAR, directory_index VARCHAR, conf_file VARCHAR, conf_line INTEGER, is_default BOOLEAN)`,
   `CREATE TABLE IF NOT EXISTS files(id VARCHAR, host_id VARCHAR, acquisition_id VARCHAR, path VARCHAR, stored_path VARCHAR, type VARCHAR, size BIGINT, mode VARCHAR, owner VARCHAR, "group" VARCHAR, link_target VARCHAR, mtime TIMESTAMPTZ, sha256 VARCHAR)`,
   `CREATE TABLE IF NOT EXISTS events(id VARCHAR, host_id VARCHAR, acquisition_id VARCHAR, file_id VARCHAR, line_no INTEGER,
     "@timestamp" TIMESTAMPTZ, "event.dataset" VARCHAR, message VARCHAR, "source.ip" VARCHAR, "http.request.method" VARCHAR,

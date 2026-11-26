@@ -31,4 +31,4 @@ export const Skeleton = ({ rows = 6 }: { rows?: number }) => (
   </div>
 );
 
-export const Badge = ({ kind, children }: { kind: "ok" | "info" | "warn" | "err"; children: ReactNode }) => <span className={`badge ${kind}`}>{children}</span>;
+export const Badge = ({ kind, children }: { kind: "ok" | "info" | "warn" | "err" | "muted"; children: ReactNode }) => <span className={`badge ${kind}`}>{children}</span>;

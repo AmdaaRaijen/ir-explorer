@@ -14,7 +14,7 @@ const put = (rel, data) => {
 
 const ips = ["192.0.2.10", "192.0.2.77", "198.51.100.23", "203.0.113.5"];
 const uas = ["Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0", "curl/8.4.0", "-"];
-const paths = ["/", "/shop/index.php", "/shop/login.php?next=%2Fshop%2Fcart", "/shop/search.php?q=red+shoes&page=2", "/shop/uploads/shell.php?cmd=id", "/shop/missing.php"];
+const paths = ["/", "/index.php", "/login.php?next=%2Fcart", "/search.php?q=red+shoes&page=2", "/uploads/shell.php?cmd=id", "/missing.php"]; // relative to the shop docroot
 const status = [200, 200, 302, 200, 200, 404];
 const ts = (s) => `01/Jan/2026:${String(7 + Math.floor(s / 3600)).padStart(2, "0")}:${String(Math.floor(s / 60) % 60).padStart(2, "0")}:${String(s % 60).padStart(2, "0")} +0700`;
 
@@ -34,7 +34,21 @@ function lines(count, offset, withBad) {
 }
 
 const log = "WEB01_20260101T000000Z_var_log/var_log/var/log/httpd/";
-put(log + "shop_access.log", lines(50, 0, true));
+// 9 requests for the resolver, appended after the 50 generated lines (line numbers 51..59)
+const hit = (n, method, url, status) => `${ips[n % ips.length]} - - [${ts(1900 + n * 37)}] "${method} ${url} HTTP/1.1" ${status} ${600 + n} "-" "curl/8.4.0"`;
+const resolverLines = [
+  hit(0, "GET", "/index.php/settings/get_list?x=1", 200), // module method (HMVC)
+  hit(1, "GET", "/index.php/my/settings", 200), // custom route from routes.php
+  hit(2, "GET", "/uploads/x.php?cmd=ls", 200), // direct webshell
+  hit(3, "GET", "/index.php/orders/show/12", 200), // controller that exists only in the listing
+  hit(4, "GET", "/nonexistent_backdoor.php", 200), // 200 for a file nobody has: missing
+  hit(5, "GET", "/", 200), // DirectoryIndex
+  hit(6, "GET", "/../../../etc/passwd", 404), // traversal: must stay unresolved
+  hit(7, "GET", "/uploads/../index.php", 200), // normalises to a file inside the docroot
+  hit(8, "GET", "/index.php/nosuchmodule/run", 404), // only the front controller is known: guess
+].join("\n") + "\n";
+const shopLog = lines(50, 0, true) + resolverLines;
+put(log + "shop_access.log", shopLog);
 const rotated = lines(10, 3, false);
 put(log + "shop_access.log-20251231", rotated);
 put(log + "shop_access.log-20251231.gz", gzipSync(rotated)); // same rotation twice: must be ingested once
@@ -43,7 +57,48 @@ put(log + "error_log", "[Thu Jan 01 07:00:00.000000 2026] [core:notice] not an a
 
 const www = "WEB01_20260101T000100Z_var_www/";
 const shop = www + "var_www/var/www/html/shop/";
-put(shop + "index.php", "<?php echo 'shop';\n");
+// shop is a CodeIgniter 3 + HMVC app
+put(shop + "index.php", "<?php // CodeIgniter front controller\nrequire_once BASEPATH . 'core/CodeIgniter.php';\n");
+put(shop + "system/core/CodeIgniter.php", "<?php // CI3 core marker (inert)\n");
+put(shop + "application/config/routes.php", [
+  "<?php",
+  "defined('BASEPATH') OR exit('No direct script access allowed');",
+  "$route['default_controller'] = 'welcome';",
+  "$route['404_override'] = '';",
+  "$route['my/settings'] = 'settings/get_list';",
+  "$route['product/(:num)'] = 'orders/show/$1';",
+  "",
+].join("\n"));
+const settingsPhp = [
+  "<?php",
+  "defined('BASEPATH') OR exit('No direct script access allowed');",
+  "",
+  "class Settings extends MX_Controller",
+  "{",
+  "    public function __construct()",
+  "    {",
+  "        parent::__construct();",
+  "    }",
+  "",
+  "    public function index()",
+  "    {",
+  "        echo 'settings';",
+  "    }",
+  "",
+  "    public function get_list()", // line 16
+  "    {",
+  "        echo json_encode([]);",
+  "    }",
+  "}",
+  "",
+].join("\n");
+put(shop + "modules/settings/controllers/Settings.php", settingsPhp);
+put(shop + "uploads/x.php", "<?php // inert placeholder: direct webshell request\n");
+// sibling app with the same module bytes, and an Orders controller that the shop lost to the truncated tar (it is only in the shop listing)
+const blog = www + "var_www/var/www/html/blog/";
+put(blog + "modules/settings/controllers/Settings.php", settingsPhp);
+const ordersPhp = "<?php\nclass Orders extends MX_Controller\n{\n    public function show($id)\n    {\n        echo $id;\n    }\n}\n";
+put(blog + "modules/orders/controllers/Orders.php", ordersPhp);
 put(shop + "login.php", "<?php // login\n");
 put(shop + "old copy.php", "<?php // name with a space\n");
 put(shop + "uploads/shell.php", "<?php // inert placeholder for tests\n");
@@ -59,6 +114,12 @@ put(www + "var_www_listing.txt", [
   L("-rw-r--r--", "apache", 77, "3 04:15:09", "missing_backdoor.php"), // listed, not in the tree
   L("lrwxrwxrwx", "root", 8, "1 10:00:03", "current -> releases/v1"),
   L("drwxr-xr-x", "apache", 4096, "3 04:15:00", "uploads"),
+  L("drwxr-xr-x", "apache", 4096, "1 10:00:00", "modules"),
+  "",
+  "/var/www/html/shop/modules/orders/controllers:",
+  "total 4",
+  L("drwxr-xr-x", "apache", 4096, "1 10:00:00", "."),
+  L("-rw-r--r--", "apache", ordersPhp.length, "1 10:00:05", "Orders.php"), // listing only: the tar was truncated; same size as the sibling app's copy
   "",
   "/var/www/html/shop/uploads:",
   "total 4",
@@ -69,7 +130,46 @@ put(www + "var_www_listing.txt", [
 ].join("\n"));
 
 // same log reached through the /etc/httpd/logs symlink on the server: byte-identical, must be ingested once
-put("WEB01_etc_httpd_logs/var_log/etc/httpd/logs/shop_access.log", lines(50, 0, true));
+put("WEB01_etc_httpd_logs/var_log/etc/httpd/logs/shop_access.log", shopLog);
+
+// Apache config of the host: only what httpd.conf includes is active; the backups next to it must be ignored
+const httpd = "WEB01_etc_httpd/etc_httpd/etc/httpd/";
+put(httpd + "conf/httpd.conf", [
+  "# main config (invented)",
+  'ServerRoot "/etc/httpd"',
+  "Listen 80",
+  'DocumentRoot "/var/www/html"',
+  'ErrorLog "logs/error_log"',
+  'CustomLog "logs/access_log" combined',
+  "IncludeOptional conf.d/*.conf",
+  "",
+].join("\n"));
+put(httpd + "conf.d/ssl.conf", [
+  "# vhosts",
+  "<VirtualHost *:443>",
+  "    ServerName shop.example.test",
+  "    ServerAlias www.shop.example.test \\",
+  "                m.shop.example.test",
+  "    DocumentRoot /var/www/html/shop",
+  "    CustomLog logs/shop_access.log combined",
+  "    ErrorLog logs/shop_error.log",
+  "</VirtualHost>",
+  "",
+  "<VirtualHost *:443>",
+  "    ServerName blog.example.test",
+  '    DocumentRoot "/var/www/html/blog"',
+  "    CustomLog logs/blog_access.log combined",
+  "</VirtualHost>",
+  "",
+].join("\n"));
+put(httpd + "conf.d/ssl.conf.ORG", [
+  "<VirtualHost *:443>",
+  "    ServerName shop.example.test",
+  "    DocumentRoot /var/www/old/shop",
+  "    CustomLog logs/shop_access.log combined",
+  "</VirtualHost>",
+  "",
+].join("\n"));
 // prefix dir holds the CONTENTS of /var/log (no absolute tree inside)
 put("WEB01_system/var_log/secure", [
   "Jan  1 07:00:01 web01 sshd[1001]: Failed password for invalid user admin from 203.0.113.5 port 40022 ssh2",

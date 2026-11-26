@@ -13,6 +13,7 @@ export const FIELDS: Record<string, FieldType> = {
 export const ALIASES: Record<string, string> = {
   ip: "source.ip", status: "http.response.status_code", method: "http.request.method",
   ua: "user_agent.original", url: "url.decoded", path: "url.path",
+  code: "ir.code.symbol", "code.method": "ir.code.method",
 };
 
 export class KqlError extends Error {
