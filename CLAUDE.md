@@ -7,7 +7,7 @@ If this file and the design doc disagree, ask the team lead; do not pick one sil
 
 ## Stack (decided, do not change without the team lead)
 
-- Monorepo, pnpm workspaces: `apps/web` (Next.js App Router), `apps/api` (Node 22 + Fastify), `packages/shared` (TS types only).
+- Monorepo, pnpm workspaces: `apps/web` (Next.js App Router), `apps/api` (Node 22 + Fastify), `packages/shared` (TS types + pure decode helpers, tested).
 - Database: DuckDB via `@duckdb/node-api`. `data/catalog.duckdb` (incidents, hosts, acquisitions, jobs; jobs also has `log` for import messages) + `data/incidents/<id>/incident.duckdb` (events, files, vhosts, routes).
 - ONLY `apps/api` opens DuckDB. `apps/web` talks to the api over REST (`/api/*`). Never import DuckDB in web.
 - Event fields use ECS names (`@timestamp`, `source.ip`, `url.path`, `http.response.status_code`, ...). Our own fields use the `ir.` prefix (`ir.code.file_id`, `ir.code.line`, `ir.code.symbol`, `ir.code.method`).
@@ -56,11 +56,12 @@ Team lead (Opus) owns specs and review. Implementers (sub-agents) build one mile
 ```
 pnpm install                 # workspaces
 pnpm dev                     # web :3000 + api :4000 (env: PORT web, API_PORT api, API_URL web->api, IR_DATA_DIR default ./data)
-pnpm test                    # vitest (apps/api; add web/shared dirs to vitest.config.ts projects when they get tests)
+pnpm test                    # vitest (projects: apps/api, packages/shared)
 pnpm lint                    # tsc --noEmit per package
 docker compose config -q     # validate compose; docker compose up --build to run
 node fixtures/gen-sample.mjs # regenerate fixtures/sample-incident (synthetic)
 ```
 API (M1): `POST /api/incidents {name}`, `GET /api/incidents[/:id]`, `POST /api/incidents/:id/import/preview {path}` (detected folders + unmatched, nothing imported), `POST /api/incidents/:id/import {path, exclude?: string[]}` (absolute dir; exclude = plain artifact folder names to skip; returns job id), `GET /api/incidents/:id/jobs`.
+Discover API (M2), under `/api/incidents/:id/events`, all GET, all take `q` (KQL subset, see `apps/api/src/kql.ts`), `from`, `to` (ISO, inclusive), `host` (host id): `search` (`limit` <= 500, keyset `after` cursor from `next`; `total` only on the first page), `histogram` (auto bucket 1s..30d, <= 100 buckets, `missing` = events without a timestamp), `top?field=` (top 10), `fields`, `range` (min/max timestamp), `:eventId`, `:eventId/context?before=&after=` (same file, by line_no). Bad queries: 400 `{ error, position }`. Web: `/incidents/:id/discover` (state in URL params q, from, to, host, tz).
 Import allowlist (no auth in v1): `IR_IMPORT_ROOTS` = comma-separated absolute dirs; `POST .../import` is rejected (400) unless `realpath(path)` is inside one. Default when unset: the repo `fixtures/` dir. In compose it defaults to `/app/fixtures`; to import real evidence mount it read-only into the `api` service (see the commented line in docker-compose.yml) and set `IR_IMPORT_ROOTS` to the container path.
 Import layout: every subdirectory of an artifact dir is a prefix root. If it has a child named like a top-level dir (etc, var, tmp, ...) its children are an absolute tree (`P/var/log/x` -> `/var/log/x`), otherwise `P` maps to `/` + P with `_` as `/` (`var_log/audit/a.log` -> `/var/log/audit/a.log`). Files directly in the artifact dir are indexed as `/_acq/<artifact folder>/<file>`. Every file gets a sha256. A log whose sha256 already has events for the same host (any acquisition) is not ingested again. Acquisition id = hash(host, artifact folder name), so moving the evidence folder does not duplicate. Jobs left `queued`/`running` at api startup are marked failed (`interrupted by restart`).

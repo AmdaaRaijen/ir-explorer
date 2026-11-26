@@ -57,6 +57,7 @@ export default function IncidentPage() {
     <main>
       <p><Link href="/">&larr; Incidents</Link></p>
       <h1>{inc.name}</h1>
+      <p><Link href={`/incidents/${id}/discover`}>Open Discover</Link></p>
       <h2>Import</h2>
       <form onSubmit={runPreview}>
         <input value={path} onChange={(e) => setPath(e.target.value)} placeholder="Absolute folder path on the server" size={60} required />{" "}

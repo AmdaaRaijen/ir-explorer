@@ -1,3 +1,4 @@
+import { decodeLoggedUrl } from "@ir/shared";
 import type { DuckDBConnection } from "@duckdb/node-api";
 import { createReadStream } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
@@ -92,5 +93,21 @@ export async function ingestAccessLog(c: DuckDBConnection, f: LogRef): Promise<n
      FROM b`,
     [f.acquisitionId, f.path, f.hostId, f.fileId],
   );
+  // SQL url_decode returns NULL for invalid UTF-8: redo those rows in Node (UTF-8 if valid, else latin1) so decoded is never NULL when original is set
+  const bad = (await c.runAndReadAll(
+    `SELECT id, "url.original" AS u FROM events WHERE file_id = $1 AND "url.decoded" IS NULL AND "url.original" IS NOT NULL`,
+    [f.fileId],
+  )).getRowObjectsJson() as { id: string; u: string }[];
+  if (bad.length) {
+    await c.run(`CREATE OR REPLACE TEMP TABLE fix_decoded(id VARCHAR, d VARCHAR)`);
+    const fix = await c.createAppender("fix_decoded");
+    for (const r of bad) {
+      fix.appendVarchar(r.id);
+      fix.appendVarchar(decodeLoggedUrl(r.u));
+      fix.endRow();
+    }
+    fix.closeSync();
+    await c.run(`UPDATE events SET "url.decoded" = s.d FROM fix_decoded s WHERE events.id = s.id`);
+  }
   return n;
 }

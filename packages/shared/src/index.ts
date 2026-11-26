@@ -10,3 +10,13 @@ export interface Job {
   error: string | null; created_at: string; finished_at: string | null; log: string | null;
 }
 export interface IncidentDetail extends Incident { hosts: Host[]; acquisitions: Acquisition[] }
+
+export * from "./decode"; // extensionless: Turbopack does not map .js to .ts
+
+export type FieldType = "text" | "int" | "bigint" | "timestamp";
+export interface EventRow { [field: string]: string | number | null }
+export interface SearchResult { rows: EventRow[]; total: number | null; next: string | null }
+export interface HistogramResult { interval: string | null; intervalMs: number | null; buckets: { t: string; count: number }[]; missing: number }
+export interface TopResult { field: string; total: number; values: { value: string; count: number }[] }
+export interface FieldsResult { fields: { name: string; type: FieldType; aliases: string[] }[] }
+export interface ContextResult { line_no: number; rows: { id: string; line_no: number; message: string; "event.dataset": string }[] }

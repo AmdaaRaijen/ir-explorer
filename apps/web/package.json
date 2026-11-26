@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@ir/shared": "workspace:*",
+    "echarts": "6.1.0",
     "next": "^16.4.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"

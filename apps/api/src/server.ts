@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { catalogDb, closeDbs, incidentDb, rows } from "./db.js";
+import { registerDiscover } from "./discover.js";
 import { enqueueImport, previewArtifacts } from "./import.js";
 
 const REPO_FIXTURES = path.resolve(import.meta.dirname, "../../../fixtures");
@@ -28,6 +29,7 @@ export function buildApp() {
   const app = Fastify();
   app.addHook("onClose", closeDbs);
 
+  registerDiscover(app);
   app.get("/api/health", async () => ({ ok: true }));
 
   app.post<{ Body: { name?: string; id?: string; notes?: string } }>("/api/incidents", async (req, reply) => {

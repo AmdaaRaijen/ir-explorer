@@ -123,6 +123,16 @@ describe("mod_log_config escapes", () => {
   });
 });
 
+describe("url.decoded fallback", () => {
+  const l = (target: string) => `192.0.2.10 - - [01/Jan/2026:07:00:05 +0700] "GET ${target} HTTP/1.1" 200 5`;
+  it("is never NULL when url.original is set: lone invalid byte, mixed valid+invalid, bad escapes", async () => {
+    const { ev } = await ingest(write("d.log", [l("/x%a5"), l("/caf%c3%a9%a5"), l("/ok%c3%a9"), l("/z?q=%zz%"), l(String.raw`/x\xa5`)].join("\n") + "\n"));
+    const e = await ev();
+    expect(e.map((x) => x["url.decoded"])).toEqual(["/x¥", "/cafÃ©¥", "/oké", "/z?q=%zz%", "/x¥"]);
+    expect(e.every((x) => x["url.original"] === null || x["url.decoded"] !== null)).toBe(true);
+  });
+});
+
 describe("line_no exactness", () => {
   // blanks, tabs, quotes, backslashes, multibyte chars and more than one stream chunk, plain and gz
   const build = () => {
