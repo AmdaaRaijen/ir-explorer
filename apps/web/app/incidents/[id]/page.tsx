@@ -6,11 +6,8 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiDown, Badge, Skeleton } from "../../components/Bits";
 import { api } from "../../lib/api";
 import { sourceUrl } from "../../lib/links";
-
-interface Preview {
-  artifacts: { name: string; host: string; kind: string; acquiredAt: string | null; files: number }[];
-  unmatched: string[];
-}
+import Acquisition from "./Acquisition";
+import ImportPanel from "./ImportPanel";
 
 interface VhostRow { id: string; host_id: string; hostname: string | null; server_name: string; server_aliases: string[]; document_root: string | null; access_logs: string[]; conf_file: string; conf_line: number; is_default: boolean }
 
@@ -23,11 +20,6 @@ export default function IncidentPage() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [vhosts, setVhosts] = useState<VhostRow[]>([]);
   const [down, setDown] = useState(false);
-  const [path, setPath] = useState("");
-  const [err, setErr] = useState("");
-  const [preview, setPreview] = useState<Preview | null>(null);
-  const [off, setOff] = useState<Set<string>>(new Set()); // unchecked folder names, sent as `exclude`
-
   const load = useCallback(async () => {
     const [a, b, c] = await Promise.all([api<IncidentDetail>(`/api/incidents/${id}`), api<Job[]>(`/api/incidents/${id}/jobs`), api<VhostRow[]>(`/api/incidents/${id}/vhosts`)]);
     if (c.ok) setVhosts(c.data);
@@ -41,29 +33,11 @@ export default function IncidentPage() {
     return () => clearInterval(t);
   }, [load]);
 
-  async function runPreview(e: React.FormEvent) {
-    e.preventDefault();
-    const r = await api<Preview>(`/api/incidents/${id}/import/preview`, { body: { path } });
-    setErr(r.ok ? "" : r.err.error);
-    setPreview(r.ok ? r.data : null);
-    setOff(new Set());
-  }
-
   async function rerunResolver() {
-    const r = await api(`/api/incidents/${id}/resolve`, { body: {} });
-    setErr(r.ok ? "" : r.err.error);
+    await api(`/api/incidents/${id}/resolve`, { body: {} });
     load();
   }
 
-  async function startImport() {
-    const r = await api(`/api/incidents/${id}/import`, { body: { path, exclude: [...off] } });
-    setErr(r.ok ? "" : r.err.error);
-    if (r.ok) setPreview(null);
-    load();
-  }
-
-  const toggle = (name: string) => setOff((o) => { const n = new Set(o); if (!n.delete(name)) n.add(name); return n; });
-  const byHost = preview ? Object.entries(Object.groupBy(preview.artifacts, (a) => a.host)) : [];
   const hostName = (hid: string) => inc?.hosts.find((h) => h.id === hid)?.hostname ?? hid;
 
   if (!inc) return <main>{down ? <ApiDown onRetry={load} /> : <Skeleton />}</main>;
@@ -72,6 +46,8 @@ export default function IncidentPage() {
       <h1>{inc.name}</h1>
       {down && <ApiDown onRetry={load} />}
       <p><Link className="btn primary" href={`/incidents/${id}/discover`}>Open Discover</Link></p>
+
+      <Acquisition inc={inc} />
 
       <h2>Hosts</h2>
       <div className="cards">
@@ -120,30 +96,7 @@ export default function IncidentPage() {
       </table>
 
       <h2>Import</h2>
-      <form onSubmit={runPreview} className="row">
-        <input className="input mono" value={path} onChange={(e) => setPath(e.target.value)} placeholder="Absolute folder path on the server" aria-label="Evidence folder path" size={64} required />
-        <button className="btn">Preview</button>
-        {err && <span className="err-text" role="alert">{err}</span>}
-      </form>
-      {preview && (
-        <div className="panel" style={{ marginTop: 8 }}>
-          {byHost.map(([host, arts]) => (
-            <table key={host} className="t" style={{ marginBottom: 8 }}>
-              <caption style={{ textAlign: "left", padding: "4px 0" }}><b className="mono">{host}</b></caption>
-              <tbody>
-                {arts!.map((a) => (
-                  <tr key={a.name}>
-                    <td style={{ width: 28 }}><input type="checkbox" aria-label={`Import ${a.name}`} checked={!off.has(a.name)} onChange={() => toggle(a.name)} /></td>
-                    <td className="mono">{a.name}</td><td>{a.kind}</td><td className="mono">{a.acquiredAt ?? "-"}</td><td className="num">{a.files} entries</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ))}
-          {preview.unmatched.length > 0 && <p className="muted">Not recognised (ignored): <span className="mono">{preview.unmatched.join(", ")}</span></p>}
-          <button className="btn primary" onClick={startImport} disabled={off.size === preview.artifacts.length}>Import selected</button>
-        </div>
-      )}
+      <ImportPanel id={id} onImported={load} />
 
       <h2>Jobs</h2>
       <table className="t">

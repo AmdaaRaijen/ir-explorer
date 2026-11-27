@@ -12,9 +12,11 @@ export interface Job {
 export interface IncidentSummary extends Incident { hosts: number; events: number }
 export interface HostSummary extends Host { acquisitions: number; events: number }
 export interface AcquisitionSummary extends Acquisition { files: number }
-export interface IncidentDetail extends Incident { hosts: HostSummary[]; acquisitions: AcquisitionSummary[] }
+export interface HostHealth { access_events: number; vhosts: number; files_with_content: number; files_listing_only: number }
+export interface IncidentDetail extends Incident { hosts: HostSummary[]; acquisitions: AcquisitionSummary[]; health: Record<string, HostHealth> }
 
 export * from "./decode"; // extensionless: Turbopack does not map .js to .ts
+export * from "./acquisition";
 
 export type FieldType = "text" | "int" | "bigint" | "timestamp";
 export interface EventRow { [field: string]: string | number | null }

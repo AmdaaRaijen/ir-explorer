@@ -1,12 +1,14 @@
 import { open, realpath } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { dataDir } from "./db.js";
 
 const REPO_FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../fixtures");
 
 /** no auth in v1: only dirs under IR_IMPORT_ROOTS (comma-separated, default: repo fixtures/) may be imported or read */
 export async function inImportRoots(real: string) {
-  const roots = process.env.IR_IMPORT_ROOTS ? process.env.IR_IMPORT_ROOTS.split(",").map((r) => r.trim()).filter(path.isAbsolute) : [REPO_FIXTURES];
+  const configured = process.env.IR_IMPORT_ROOTS ? process.env.IR_IMPORT_ROOTS.split(",").map((r) => r.trim()).filter(path.isAbsolute) : [REPO_FIXTURES];
+  const roots = [...configured, path.join(dataDir(), "uploads")]; // uploaded archives are always importable
   for (const r of roots) {
     const rr = await realpath(r).catch(() => null);
     if (!rr) continue;

@@ -1,11 +1,13 @@
 "use client";
 import type { IncidentSummary } from "@ir/shared";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ApiDown, Skeleton } from "./components/Bits";
 import { api } from "./lib/api";
 
 export default function Home() {
+  const router = useRouter();
   const [list, setList] = useState<IncidentSummary[] | null>(null);
   const [down, setDown] = useState(false);
   const [name, setName] = useState("");
@@ -20,9 +22,9 @@ export default function Home() {
 
   async function create(e: React.FormEvent) {
     e.preventDefault();
-    const r = await api("/api/incidents", { body: { name } });
+    const r = await api<{ id: string }>("/api/incidents", { body: { name } });
     setErr(r.ok ? "" : r.err.error);
-    if (r.ok) { setName(""); load(); }
+    if (r.ok) router.push(`/incidents/${r.data.id}`); // straight to the acquisition guide of the new incident
   }
 
   return (

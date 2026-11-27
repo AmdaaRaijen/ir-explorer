@@ -1,5 +1,7 @@
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { catalogDb, closeDbs, incidentDb, rows } from "./db.js";
@@ -7,6 +9,7 @@ import { registerDiscover } from "./discover.js";
 import { inImportRoots } from "./roots.js";
 import { enqueueImport, enqueueResolve, previewArtifacts } from "./import.js";
 import { registerSource } from "./source.js";
+import { registerUploads } from "./uploads.js";
 
 const lstatDir = (p: string) => stat(p).then((s) => s.isDirectory(), () => false);
 
@@ -19,7 +22,19 @@ export function buildApp() {
 
   registerDiscover(app);
   registerSource(app);
+  registerUploads(app);
   app.get("/api/health", async () => ({ ok: true }));
+
+  // the acquisition script, always as a download (never rendered), with its hash so people can verify the copy they carry to the server
+  app.get("/api/acquisition/script", async (_req, reply) => {
+    const text = await readFile(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../scripts/acquire/ir-acquire.sh"));
+    return reply
+      .header("content-type", "application/x-sh")
+      .header("content-disposition", 'attachment; filename="ir-acquire.sh"')
+      .header("x-content-type-options", "nosniff")
+      .header("x-script-sha256", createHash("sha256").update(text).digest("hex"))
+      .send(text);
+  });
 
   app.post<{ Body: { name?: string; id?: string; notes?: string } }>("/api/incidents", async (req, reply) => {
     const { name, notes } = req.body ?? {};
@@ -52,8 +67,13 @@ export function buildApp() {
     const inst = await incidentDb(inc.id);
     const events = new Map((await rows(inst, `SELECT host_id AS k, count(*) AS n FROM events GROUP BY 1`)).map((r) => [r.k, Number(r.n)]));
     const files = new Map((await rows(inst, `SELECT acquisition_id AS k, count(*) AS n FROM files GROUP BY 1`)).map((r) => [r.k, Number(r.n)]));
+    const access = new Map((await rows(inst, `SELECT host_id AS k, count(*) AS n FROM events WHERE "event.dataset" LIKE '%.access' GROUP BY 1`)).map((r) => [r.k, Number(r.n)]));
+    const vh = new Map((await rows(inst, `SELECT host_id AS k, count(*) AS n FROM vhosts GROUP BY 1`)).map((r) => [r.k, Number(r.n)]));
+    const fc = new Map((await rows(inst, `SELECT host_id AS k, count(*) FILTER (WHERE stored_path IS NOT NULL) AS c, count(*) FILTER (WHERE stored_path IS NULL) AS l FROM files WHERE type = 'f' GROUP BY 1`)).map((r) => [r.k, { c: Number(r.c), l: Number(r.l) }]));
     return {
       ...inc,
+      // cheap per-host numbers for the acquisition checklist
+      health: Object.fromEntries(hosts.map((h) => [h.id, { access_events: access.get(h.id) ?? 0, vhosts: vh.get(h.id) ?? 0, files_with_content: fc.get(h.id)?.c ?? 0, files_listing_only: fc.get(h.id)?.l ?? 0 }])),
       hosts: hosts.map((h) => ({ ...h, acquisitions: acquisitions.filter((a) => a.host_id === h.id).length, events: events.get(h.id) ?? 0 })),
       acquisitions: acquisitions.map((a) => ({ ...a, files: files.get(a.id) ?? 0 })),
     };

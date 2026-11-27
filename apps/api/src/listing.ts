@@ -18,7 +18,6 @@ export function parseListing(text: string): ListingEntry[] {
       if (line.startsWith("/") && line.endsWith(":")) dir = line.slice(0, -1) || "/";
       continue;
     }
-    if (dir === null) continue; // shortcut: relative-path listings (no absolute header) are ignored, upgrade if real listings need a base dir
     let name = m[10];
     let linkTarget: string | null = null;
     if (m[1] === "l" && name.includes(" -> ")) {
@@ -27,10 +26,13 @@ export function parseListing(text: string): ListingEntry[] {
       name = name.slice(0, i);
     }
     if (name === "." || name === "..") continue;
+    // `ls -laR a_file a_dir` prints a file argument as one line with its full path and no header
+    // shortcut: entries without an absolute header or an absolute name (relative-path listings) are ignored, upgrade if real listings need a base dir
+    if (!name.startsWith("/") && dir === null) continue;
     const tz = m[9];
     const mtime = new Date(`${m[6]}T${m[7]}.${(m[8] ?? "").slice(0, 3).padEnd(3, "0")}${tz.slice(0, 3)}:${tz.slice(3)}`).toISOString();
     out.push({
-      path: dir === "/" ? "/" + name : `${dir}/${name}`,
+      path: name.startsWith("/") ? name : dir === "/" ? "/" + name : `${dir}/${name}`,
       type: m[1] === "-" ? "f" : m[1],
       mode: m[1] + m[2],
       owner: m[3],

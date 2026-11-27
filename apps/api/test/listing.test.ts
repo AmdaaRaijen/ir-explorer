@@ -14,6 +14,23 @@ ls: cannot open directory './secret': Permission denied
 -rw-r--r--   1 root root 5 2025-12-01 00:00:00.000000000 +0000 a.txt
 `;
 
+describe("parseListing: file arguments", () => {
+  it("a file given on the ls command line has its full path as name and no header", () => {
+    const e = parseListing([
+      "-rw-r--r-- 1 root root 1234 2025-12-02 11:30:05.000000000 +0000 /etc/passwd",
+      "lrwxrwxrwx 1 root root 8 2025-12-02 11:30:05.000000000 +0000 /etc/mylink -> passwd",
+      "",
+      "/var/spool/cron:",
+      "-rw------- 1 root root 5 2025-12-02 11:30:05.000000000 +0000 root",
+      "-rw-r--r-- 1 root root 5 2025-12-02 11:30:05.000000000 +0000 relative-without-header-is-fine-here",
+    ].join(String.fromCharCode(10)));
+    expect(e.map((x) => x.path)).toEqual(["/etc/passwd", "/etc/mylink", "/var/spool/cron/root", "/var/spool/cron/relative-without-header-is-fine-here"]);
+    expect(e[1]).toMatchObject({ type: "l", linkTarget: "passwd" });
+  });
+  it("a relative name before any header is still ignored", () =>
+    expect(parseListing("-rw-r--r-- 1 root root 5 2025-12-02 11:30:05.000000000 +0000 orphan.txt")).toEqual([]));
+});
+
 describe("parseListing", () => {
   const e = parseListing(SAMPLE);
   it("skips ./.. and non-entry lines", () =>

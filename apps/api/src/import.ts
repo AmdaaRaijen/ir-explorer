@@ -156,7 +156,7 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
   }
 }
 
-function jobUpdater(jobId: string) {
+export function jobUpdater(jobId: string) {
   const lines: string[] = [];
   const upd = async (status: string, progress: number, error: string | null = null) =>
     rows(await catalogDb(), `UPDATE jobs SET status = $1, progress = $2, error = $3, log = $4, finished_at = CASE WHEN $1 IN ('done','failed') THEN now() END WHERE id = $5`,
@@ -203,7 +203,7 @@ export const failInterruptedJobs = async () =>
 
 // one job at a time per incident: chain onto the previous job's promise
 const queues = new Map<string, Promise<unknown>>();
-function enqueue(incidentId: string, run: () => Promise<void>) {
+export function enqueue(incidentId: string, run: () => Promise<void>) {
   const next = (queues.get(incidentId) ?? Promise.resolve()).then(run);
   queues.set(incidentId, next);
   return next;
