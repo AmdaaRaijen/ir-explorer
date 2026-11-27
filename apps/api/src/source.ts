@@ -57,21 +57,15 @@ export function registerSource(app: FastifyInstance) {
       const dir = treePath(req.query.path);
       const prefix = dir === "/" ? "/" : dir + "/";
       const got = await rows<Record<string, any>>(await db(req),
-        `WITH d AS (
-           SELECT id, path, type, CAST(size AS DOUBLE) AS size, mode, owner, "group" AS grp, link_target,
-                  strftime(mtime AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS mtime, stored_path IS NOT NULL AS has,
-                  row_number() OVER (PARTITION BY path ORDER BY (stored_path IS NOT NULL) DESC, acquisition_id) AS rn
-           FROM files WHERE host_id = $1 AND starts_with(path, $2)),
-         x AS (SELECT *, substr(path, $3) AS rest FROM d WHERE rn = 1 AND length(path) >= $3),
-         g AS (
-           SELECT split_part(rest, '/', 1) AS name,
-                  any_value(id) FILTER (WHERE strpos(rest, '/') = 0) AS id, any_value(type) FILTER (WHERE strpos(rest, '/') = 0) AS type,
-                  any_value(size) FILTER (WHERE strpos(rest, '/') = 0) AS size, any_value(mode) FILTER (WHERE strpos(rest, '/') = 0) AS mode,
-                  any_value(owner) FILTER (WHERE strpos(rest, '/') = 0) AS owner, any_value(grp) FILTER (WHERE strpos(rest, '/') = 0) AS "group",
-                  any_value(link_target) FILTER (WHERE strpos(rest, '/') = 0) AS link_target,
-                  any_value(mtime) FILTER (WHERE strpos(rest, '/') = 0) AS mtime, any_value(has) FILTER (WHERE strpos(rest, '/') = 0) AS has_content,
-                  count(DISTINCT split_part(rest, '/', 2)) FILTER (WHERE strpos(rest, '/') > 0) AS child_count
-           FROM x WHERE rest <> '' GROUP BY 1)
+        // dedupe (window) only the direct entries; a window over every descendant made "/" scan-and-sort the whole host
+        `WITH x AS (SELECT substr(path, $3) AS rest, * FROM files WHERE host_id = $1 AND starts_with(path, $2) AND length(path) >= $3),
+         own AS (
+           SELECT rest AS name, id, type, CAST(size AS DOUBLE) AS size, mode, owner, "group", link_target,
+                  strftime(mtime AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS mtime, stored_path IS NOT NULL AS has_content
+           FROM x WHERE strpos(rest, '/') = 0 AND rest <> ''
+           QUALIFY row_number() OVER (PARTITION BY rest ORDER BY (stored_path IS NOT NULL) DESC, acquisition_id) = 1),
+         sub AS (SELECT split_part(rest, '/', 1) AS name, count(DISTINCT split_part(rest, '/', 2)) AS child_count FROM x WHERE strpos(rest, '/') > 0 GROUP BY 1),
+         g AS (SELECT COALESCE(own.name, sub.name) AS name, own.* EXCLUDE (name), COALESCE(sub.child_count, 0) AS child_count FROM own FULL JOIN sub ON own.name = sub.name)
          SELECT *, COALESCE(type, 'd') AS type2 FROM g ORDER BY (COALESCE(type, 'd') = 'd' OR child_count > 0) DESC, name LIMIT ${MAX_TREE + 1}`,
         [req.params.hostId, prefix, prefix.length + 1]);
       const entries = got.slice(0, MAX_TREE).map((r) => ({
