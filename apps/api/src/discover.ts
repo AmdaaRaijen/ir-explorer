@@ -1,6 +1,8 @@
 import type { ContextResult, FieldsResult, HistogramResult, SearchResult, TopResult } from "@ir/shared";
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import { Readable } from "node:stream";
 import { catalogDb, incidentDb, rows } from "./db.js";
+import { bulkPair, validIndex } from "./export.js";
 import { ALIASES, FIELDS, KqlError, compileKql, parseIso, resolveField } from "./kql.js";
 
 class Bad extends Error {
@@ -95,6 +97,30 @@ export function registerDiscover(app: FastifyInstance) {
     s.get(`${P}/range`, async (req: Req) => {
       const [r] = await rows(await db(req), `SELECT strftime(min("@timestamp") AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS min, strftime(max("@timestamp") AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS max FROM events`);
       return r;
+    });
+
+    // Elasticsearch _bulk body (NDJSON, nested ECS) of the events matching q/from/to/host, streamed; send it with
+    // curl -H 'Content-Type: application/x-ndjson' --data-binary @file <es>/_bulk. A download, not a push: the target and its auth are the analyst's.
+    s.get(`${P}/export`, async (req: Req, reply) => {
+      const f = filter(req.query);
+      const index = req.query.index ?? `ir-${req.params.id}`;
+      if (!validIndex(index)) throw new Bad("index must match [a-z0-9][a-z0-9._-]{0,99}");
+      const hosts = new Map((await rows<{ id: string; hostname: string }>(await catalogDb(), `SELECT id, hostname FROM hosts WHERE incident_id = $1`, [req.params.id])).map((h) => [h.id, h.hostname]));
+      const c = await (await db(req)).connect();
+      const res = await c.stream(
+        `SELECT e.*, fl.path AS "log.file.path" FROM (SELECT ${SELECT_ALL} FROM events WHERE ${f.where}) e LEFT JOIN files fl ON fl.id = e.file_id`, f.params as any[],
+      ).catch((e) => { c.closeSync(); throw e; });
+      async function* body() {
+        try {
+          for await (const chunk of res.yieldRowObjectJson()) yield chunk.map((r) => bulkPair(index, r, { "host.name": hosts.get(String(r.host_id)) ?? null })).join("");
+        } finally {
+          c.closeSync();
+        }
+      }
+      return reply
+        .header("content-type", "application/x-ndjson")
+        .header("content-disposition", `attachment; filename="${index}.ndjson"`)
+        .send(Readable.from(body()));
     });
 
     s.get(`${P}/search`, async (req: Req): Promise<SearchResult> => {

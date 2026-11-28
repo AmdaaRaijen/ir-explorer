@@ -4,6 +4,7 @@ import { gunzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { incidentDb, rows } from "../src/db.js";
 import { STEPS, pickStep } from "../src/discover.js";
+import { ecsDoc, validIndex } from "../src/export.js";
 import { idle } from "../src/import.js";
 import { FIELDS } from "../src/kql.js";
 import { buildApp } from "../src/server.js";
@@ -250,5 +251,33 @@ describe("histogram step selection", () => {
     const names = STEPS.map(([n]) => n);
     for (const n of ["10s", "15m", "6h", "2d"]) expect(names).toContain(n);
     expect(STEPS.every(([, ms], i) => i === 0 || ms > STEPS[i - 1][1])).toBe(true);
+  });
+});
+
+describe("Elasticsearch _bulk export", () => {
+  it("nests dotted ECS names, moves our own fields under ir.*, drops NULLs", () => {
+    expect(ecsDoc({ id: "e1", host_id: "h", line_no: 3, "@timestamp": "2026-01-01T00:00:00Z", "url.path": "/a", "http.response.status_code": 200, "user.name": null, "ir.code.method": "exact" }, { "host.name": "WEB01" }))
+      .toEqual({ "@timestamp": "2026-01-01T00:00:00Z", url: { path: "/a" }, http: { response: { status_code: 200 } }, ir: { host_id: "h", line_no: 3, code: { method: "exact" } }, host: { name: "WEB01" } });
+    expect(validIndex("ir-case-1")).toBe(true);
+    for (const bad of ["Ir", "-x", "a b", "a/b", "a*", ""]) expect(validIndex(bad), bad).toBe(false);
+  });
+
+  it("one action + one document per matching event, ids = event ids, same filter as search", async () => {
+    const { app, get } = await setup();
+    const r = await app.inject({ url: "/api/incidents/disc/events/export", query: { q: "status:404", index: "case-x" } });
+    expect(r.statusCode).toBe(200);
+    expect(r.headers["content-type"]).toContain("application/x-ndjson");
+    expect(r.headers["content-disposition"]).toBe('attachment; filename="case-x.ndjson"');
+    const lines = r.body.trimEnd().split("\n").map((l) => JSON.parse(l));
+    const want = (await get("search", { q: "status:404", limit: 500 })).body.rows;
+    expect(lines.length).toBe(2 * want.length);
+    expect(new Set(lines.filter((_, i) => i % 2 === 0).map((a) => a.index._id))).toEqual(new Set(want.map((e: any) => e.id)));
+    expect(lines[0].index._index).toBe("case-x");
+    expect(lines[1]).toMatchObject({ http: { response: { status_code: 404 } }, host: { name: "WEB01" }, log: { file: { path: expect.stringMatching(/^\/var\/log\/httpd\//) } }, event: { dataset: "apache.access" } });
+    expect((await app.inject({ url: "/api/incidents/disc/events/export" })).body.trimEnd().split("\n").length).toBe(2 * 75); // default index ir-<incident>
+    expect((await app.inject({ url: "/api/incidents/disc/events/export", query: { index: "Bad Index" } })).statusCode).toBe(400);
+    expect((await app.inject({ url: "/api/incidents/disc/events/export", query: { q: "status:abc" } })).statusCode).toBe(400);
+    expect((await app.inject({ url: "/api/incidents/nope/events/export" })).statusCode).toBe(404);
+    await app.close();
   });
 });

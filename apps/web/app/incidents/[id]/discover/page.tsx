@@ -201,6 +201,7 @@ function Discover() {
           {!TZS.some(([v]) => v === tz) && <option value={tz}>{tzName(tz)}</option>}
         </select></label>
         <button className={`btn${logScale ? " active" : ""}`} aria-pressed={logScale} onClick={() => setParams({ log: logScale ? "" : "1" })}>Log scale</button>
+        <a className="btn" href={`${base}/export?${qs()}`} download title="Elasticsearch _bulk body (NDJSON, ECS) of the events matching this query, range and host">Export _bulk</a>
       </div>
 
       <Histogram data={hist} tz={tz} log={logScale} loading={loading} onRange={(f, t) => setParams({ from: f, to: t, all: "" })} />

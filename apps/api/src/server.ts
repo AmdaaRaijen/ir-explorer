@@ -6,6 +6,7 @@ import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { catalogDb, closeDbs, incidentDb, rows } from "./db.js";
 import { registerDiscover } from "./discover.js";
+import { registerMcp } from "./mcp.js";
 import { inImportRoots } from "./roots.js";
 import { enqueueImport, enqueueResolve, previewArtifacts } from "./import.js";
 import { registerSource } from "./source.js";
@@ -23,6 +24,7 @@ export function buildApp() {
   registerDiscover(app);
   registerSource(app);
   registerUploads(app);
+  registerMcp(app);
   app.get("/api/health", async () => ({ ok: true }));
 
   // the acquisition script, always as a download (never rendered), with its hash so people can verify the copy they carry to the server
