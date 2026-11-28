@@ -8,7 +8,7 @@ If this file and the design doc disagree, ask the team lead; do not pick one sil
 ## Stack (decided, do not change without the team lead)
 
 - Monorepo, pnpm workspaces: `apps/web` (Next.js App Router), `apps/api` (Node 22 + Fastify), `packages/shared` (TS types + pure decode helpers, tested).
-- Database: DuckDB via `@duckdb/node-api`. `data/catalog.duckdb` (incidents, hosts, acquisitions, jobs; jobs also has `log` for import messages) + `data/incidents/<id>/incident.duckdb` (events, files, vhosts, routes).
+- Database: DuckDB via `@duckdb/node-api`. `data/catalog.duckdb` (incidents, hosts, acquisitions, jobs; jobs also has `log` for import messages) + `data/incidents/<id>/incident.duckdb` (events, files, vhosts; resolver output lives in `events.ir.code.*`, no routes table).
 - ONLY `apps/api` opens DuckDB. `apps/web` talks to the api over REST (`/api/*`). Never import DuckDB in web.
 - Event fields use ECS names (`@timestamp`, `source.ip`, `url.path`, `http.response.status_code`, ...). Our own fields use the `ir.` prefix (`ir.code.file_id`, `ir.code.line`, `ir.code.symbol`, `ir.code.method`).
 - Tests: Vitest. UI: Monaco (read-only) for code, ECharts for the histogram.
