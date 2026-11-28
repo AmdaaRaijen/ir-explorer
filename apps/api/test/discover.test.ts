@@ -73,13 +73,13 @@ describe("discover endpoints", () => {
     await app.close();
   });
 
-  it("keyset pagination visits every row once, across the NULL timestamps", async () => {
+  it.each(["desc", "asc"])("keyset pagination (sort=%s) visits every row once, across the NULL timestamps", async (sort) => {
     const { app, get } = await setup();
     const seen: string[] = [];
     let after: string | undefined;
     let pages = 0;
     do {
-      const r = await get("search", { limit: 10, ...(after ? { after } : {}) });
+      const r = await get("search", { limit: 10, sort, ...(after ? { after } : {}) });
       expect(r.status).toBe(200);
       expect(r.body.total).toBe(after ? null : 75);
       seen.push(...r.body.rows.map((x: any) => x.id));
@@ -88,8 +88,11 @@ describe("discover endpoints", () => {
     } while (after);
     expect(pages).toBe(8);
     expect(new Set(seen).size).toBe(75);
-    const all = (await get("search", { limit: 500 })).body.rows.map((x: any) => x.id);
-    expect(seen).toEqual(all);
+    const all = (await get("search", { limit: 500, sort })).body.rows;
+    expect(seen).toEqual(all.map((x: any) => x.id));
+    const ts = all.map((x: any) => x["@timestamp"]).filter((t: any) => t !== null);
+    expect(ts).toEqual([...ts].sort(sort === "asc" ? undefined : (a: string, b: string) => b.localeCompare(a)));
+    expect(all[all.length - 1]["@timestamp"]).toBeNull(); // NULLS LAST both ways
     await app.close();
   });
 
@@ -98,6 +101,7 @@ describe("discover endpoints", () => {
     expect((await get("search", { limit: 100000 })).body.rows.length).toBe(75);
     expect((await get("search", { limit: "x" })).status).toBe(400);
     expect((await get("search", { after: "not-a-cursor" })).status).toBe(400);
+    expect((await get("search", { sort: "id; drop" })).status).toBe(400);
     await app.close();
   });
 

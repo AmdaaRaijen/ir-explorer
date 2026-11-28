@@ -97,6 +97,8 @@ export function registerDiscover(app: FastifyInstance) {
       const f = filter(q);
       let where = f.where;
       const params = [...f.params];
+      if (q.sort !== undefined && q.sort !== "asc" && q.sort !== "desc") throw new Bad("sort must be asc or desc");
+      const asc = q.sort === "asc";
       if (q.after) {
         let cur: { t: string | null; id: string };
         try {
@@ -105,18 +107,18 @@ export function registerDiscover(app: FastifyInstance) {
         } catch {
           throw new Bad("bad after cursor");
         }
-        // order is "@timestamp" DESC NULLS LAST, id ASC
+        // order is "@timestamp" DESC|ASC NULLS LAST, id ASC
         if (cur.t === null) {
           where += ` AND "@timestamp" IS NULL AND id > ?`;
           params.push(cur.id);
         } else {
-          where += ` AND ("@timestamp" < CAST(? AS TIMESTAMPTZ) OR ("@timestamp" = CAST(? AS TIMESTAMPTZ) AND id > ?) OR "@timestamp" IS NULL)`;
+          where += ` AND ("@timestamp" ${asc ? ">" : "<"} CAST(? AS TIMESTAMPTZ) OR ("@timestamp" = CAST(? AS TIMESTAMPTZ) AND id > ?) OR "@timestamp" IS NULL)`;
           params.push(cur.t, cur.t, cur.id);
         }
       }
       const inc = await db(req);
       const got = await rows<Record<string, any>>(
-        inc, `SELECT ${SELECT_ALL} FROM events WHERE ${where} ORDER BY "@timestamp" DESC NULLS LAST, id LIMIT ${limit + 1}`, params as any[]);
+        inc, `SELECT ${SELECT_ALL} FROM events WHERE ${where} ORDER BY "@timestamp" ${asc ? "ASC" : "DESC"} NULLS LAST, id LIMIT ${limit + 1}`, params as any[]);
       const page = got.slice(0, limit);
       await attachCodePath(inc, page);
       const last = page[page.length - 1];

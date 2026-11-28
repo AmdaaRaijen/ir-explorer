@@ -25,6 +25,7 @@ function Discover() {
   const host = sp.get("host") ?? "";
   const tz = sp.get("tz") ?? "";
   const logScale = sp.get("log") === "1";
+  const asc = sp.get("sort") === "asc"; // default newest first
 
   // all view state lives in the URL
   const setParams = useCallback((patch: Record<string, string>) => {
@@ -81,7 +82,7 @@ function Discover() {
     setLoading(true);
     (async () => {
       const [s, h] = await Promise.all([
-        api<SearchResult>(`${base}/search?${qs()}`, { signal: ac.signal }),
+        api<SearchResult>(`${base}/search?${qs({ sort: asc ? "asc" : "desc" })}`, { signal: ac.signal }),
         api<HistogramResult>(`${base}/histogram?${qs()}`, { signal: ac.signal }),
       ]);
       setLoading(false);
@@ -94,7 +95,7 @@ function Discover() {
     })().catch(() => {});
     return () => ac.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, q, from, to, host, boot, tick]);
+  }, [id, q, from, to, host, asc, boot, tick]);
 
   // keyboard: "/" focuses the query bar, Esc collapses the open row and returns focus to it
   useEffect(() => {
@@ -110,7 +111,7 @@ function Discover() {
 
   async function loadMore() {
     if (!next) return;
-    const r = await api<SearchResult>(`${base}/search?${qs({ after: next })}`);
+    const r = await api<SearchResult>(`${base}/search?${qs({ after: next, sort: asc ? "asc" : "desc" })}`);
     if (r.ok) { setRows((x) => [...x, ...r.data.rows]); setNext(r.data.next); }
   }
 
@@ -223,7 +224,11 @@ function Discover() {
             <colgroup><col style={{ width: 160 }} /><col style={{ width: 140 }} /><col style={{ width: 72 }} /><col style={{ width: 64 }} /><col style={{ width: 84 }} /><col style={{ width: 250 }} /><col /></colgroup>
             <thead>
               <tr>
-                <th>Time ({tzName(tz)})</th><th>source.ip</th><th>method</th><th className="right">status</th><th className="right">bytes</th><th>code</th><th>url.decoded</th>
+                <th aria-sort={asc ? "ascending" : "descending"}>
+                  <button className="th-sort" onClick={() => setParams({ sort: asc ? "" : "asc" })} title={asc ? "Oldest first (click for newest first)" : "Newest first (click for oldest first)"}>
+                    Time ({tzName(tz)}) {asc ? "↑" : "↓"}
+                  </button>
+                </th><th>source.ip</th><th>method</th><th className="right">status</th><th className="right">bytes</th><th>code</th><th>url.decoded</th>
               </tr>
             </thead>
             <tbody>
