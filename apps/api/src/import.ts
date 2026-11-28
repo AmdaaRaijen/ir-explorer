@@ -5,7 +5,9 @@ import { readdir, lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import { catalogDb, hid, incidentDb, rows } from "./db.js";
 import { dedupeRotations, ingestAccessLog, isAccessLogPath } from "./access.js";
+import { ingestAudit, isAuditPath } from "./audit.js";
 import { ingestErrorLog, isErrorLogPath } from "./errorlog.js";
+import { ingestSyslog, isSyslogPath } from "./syslog.js";
 import { parseListing, parseTimes, type ListingEntry } from "./listing.js";
 import { resolveIncident } from "./resolve.js";
 
@@ -157,10 +159,11 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
       SELECT id, host_id, acquisition_id, path, stored_path, type, CAST(size AS BIGINT), mode, owner, "group", link_target, CAST(mtime AS TIMESTAMPTZ), sha256,
              CAST(atime AS TIMESTAMPTZ), CAST(ctime AS TIMESTAMPTZ) FROM stage_files`);
 
-    const logFiles = new Map(files.filter((f) => f.type === "f" && f.stored_path && (isAccessLogPath(f.path) || isErrorLogPath(f.path))).map((f) => [f.path, f]));
+    const isLog = (p: string) => isAccessLogPath(p) || isErrorLogPath(p) || isSyslogPath(p) || isAuditPath(p);
+    const logFiles = new Map(files.filter((f) => f.type === "f" && f.stored_path && isLog(f.path)).map((f) => [f.path, f]));
     const { keep, skipped } = dedupeRotations([...logFiles.keys()]);
     for (const p of skipped) log(`skip ${a.host}:${p} (plain rotation of the same log exists)`);
-    // access logs first: their UTC offset is what the error logs (which have none) are read with
+    // access logs first: their UTC offset is what the logs without one (error, syslog) are read with
     keep.sort((x, y) => Number(!isAccessLogPath(x)) - Number(!isAccessLogPath(y)));
     let offset: string | undefined;
     for (const p of keep) {
@@ -175,15 +178,22 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
         continue;
       }
       const ref = { hostId, acquisitionId: acqId, fileId: fileId(p), path: p, storedPath: f.stored_path! };
-      if (isAccessLogPath(p)) {
-        log(`${a.host}:${p} ${await ingestAccessLog(c, ref)} lines`);
+      if (isAccessLogPath(p) || isAuditPath(p)) {
+        log(`${a.host}:${p} ${await (isAuditPath(p) ? ingestAudit(c, ref) : ingestAccessLog(c, ref))} lines`);
         continue;
       }
       if (offset === undefined) {
         offset = (await hostOffset(c, hostId)) ?? "+00:00";
-        log(`${a.host}: error log times read as UTC${offset}${offset === "+00:00" ? " (no UTC offset known for this host)" : ""}`);
+        log(`${a.host}: local log times read as UTC${offset}${offset === "+00:00" ? " (no UTC offset known for this host)" : ""}`);
       }
-      log(`${a.host}:${p} ${await ingestErrorLog(c, ref, offset)} lines`);
+      if (isErrorLogPath(p)) {
+        log(`${a.host}:${p} ${await ingestErrorLog(c, ref, offset)} lines`);
+        continue;
+      }
+      // syslog has no year: count back from the file's mtime (server time from the listing when there is one), in host local time
+      const [sign, hh, mm] = [offset[0] === "-" ? -1 : 1, Number(offset.slice(1, 3)), Number(offset.slice(4, 6))];
+      const local = new Date(Date.parse(f.mtime ?? a.acquiredAt ?? new Date().toISOString()) + sign * (hh * 60 + mm) * 60_000);
+      log(`${a.host}:${p} ${await ingestSyslog(c, ref, offset, { year: local.getUTCFullYear(), month: local.getUTCMonth() + 1 })} lines`);
     }
     await c.run("COMMIT");
   } catch (e) {

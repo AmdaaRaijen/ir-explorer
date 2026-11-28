@@ -9,6 +9,7 @@ export const FIELDS: Record<string, FieldType> = {
   "http.request.referrer": "text", "user_agent.original": "text", "user.name": "text",
   "ir.vhost_id": "text", "ir.code.file_id": "text", "ir.code.line": "int", "ir.code.symbol": "text", "ir.code.method": "text",
   "log.level": "text", "process.pid": "int", "log.origin.file.name": "text", "log.origin.file.line": "int",
+  "host.hostname": "text", "process.name": "text", "event.action": "text", "event.outcome": "text",
 };
 
 export const ALIASES: Record<string, string> = {

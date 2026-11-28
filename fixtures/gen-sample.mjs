@@ -194,6 +194,14 @@ put("WEB01_system/var_log/secure", [
   "",
 ].join("\n"));
 put("WEB01_system/var_log/audit/audit.log", "type=USER_LOGIN msg=audit(1767225609.000:100): pid=1003 uid=0 res=success\n");
+// server mtime of secure: syslog lines have no year, it is counted back from this (a checkout's mtime would change the year)
+put("WEB01_system/system_listing.txt", [
+  "/var/log:",
+  "total 8",
+  "-rw-------. 1 root root   200 2026-01-01 08:00:00.000000000 +0700 secure",
+  "drwx------. 2 root root  4096 2026-01-01 08:00:00.000000000 +0700 audit",
+  "",
+].join("\n"));
 // volatile acquisition: files directly in the artifact dir, no prefix dir
 put("WEB01_20260101T000200Z_data_volatile/ps_tree.txt", "systemd(1)---httpd(900)---httpd(901)\n");
 // prefix 'tmp' whose child is 'tmp'

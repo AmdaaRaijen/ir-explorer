@@ -125,7 +125,9 @@ describe("acquisition script", () => {
 
       const detail = (await app.inject({ url: "/api/incidents/contract" })).json();
       expect(detail.hosts.map((h: any) => h.hostname)).toEqual(["web01"]);
-      expect(detail.hosts[0].events).toBe(LOGS.length);
+      expect(detail.hosts[0].events).toBe(LOGS.length + 1); // + the /var/log/secure line
+      const auth = (await app.inject({ url: "/api/incidents/contract/events/search", query: { q: "event.dataset:system.auth" } })).json().rows;
+      expect(auth).toMatchObject([{ "process.name": "sshd", "host.hostname": "web01", "event.action": "ssh_login", "event.outcome": "failure", "user.name": "root" }]);
       expect(detail.health[detail.hosts[0].id]).toMatchObject({ access_events: LOGS.length, vhosts: 1 });
       const vh = (await app.inject({ url: "/api/incidents/contract/vhosts" })).json();
       expect(vh.map((v: any) => [v.server_name, v.document_root, v.conf_file])).toEqual([["shop.example.test", "/var/www/html/shop", "/etc/httpd/conf/httpd.conf"]]);

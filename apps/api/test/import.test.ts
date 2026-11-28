@@ -61,11 +61,16 @@ describe("import end to end", () => {
     const total = kept.reduce((s, n) => s + readLines(n).length, 0);
     expect(total).toBe(59 + 10 + 6);
     const inc = await incidentDb("sample-incident");
-    const errLines = readFileSync(path.join(FIXTURE, ERRLOG), "utf8").replace(/\n$/, "").split("\n");
-    expect((await rows(inc, `SELECT count(*) AS n FROM events`))[0].n).toBe(String(total + errLines.length));
-    const err = await rows<any>(inc, `SELECT e.line_no, e.message FROM events e JOIN files f ON f.id = e.file_id WHERE f.path = '/var/log/httpd/error_log' ORDER BY 1`);
-    expect(err.map((r) => r.message)).toEqual(errLines);
-    expect(err.map((r) => r.line_no)).toEqual(errLines.map((_, i) => i + 1));
+    // the other parsers keep the same contract: one event per line, line N == source line N
+    let other = 0;
+    for (const [rel, server] of [[ERRLOG, "/var/log/httpd/error_log"], ["WEB01_system/var_log/secure", "/var/log/secure"], ["WEB01_system/var_log/audit/audit.log", "/var/log/audit/audit.log"]]) {
+      const want = readFileSync(path.join(FIXTURE, rel), "utf8").replace(/\n$/, "").split("\n");
+      const got = await rows<any>(inc, `SELECT e.line_no, e.message FROM events e JOIN files f ON f.id = e.file_id WHERE f.path = $1 ORDER BY 1`, [server]);
+      expect(got.map((r) => r.message), server).toEqual(want);
+      expect(got.map((r) => r.line_no)).toEqual(want.map((_, i) => i + 1));
+      other += want.length;
+    }
+    expect((await rows(inc, `SELECT count(*) AS n FROM events`))[0].n).toBe(String(total + other));
 
     for (const n of kept) {
       const want = readLines(n);
@@ -78,13 +83,18 @@ describe("import end to end", () => {
       expect(got.map((r) => r.line_no)).toEqual(want.map((_, i) => i + 1));
     }
     const ds = await rows<any>(inc, `SELECT "event.dataset" d, count(*) n FROM events GROUP BY 1 ORDER BY 1`);
-    expect(ds).toEqual([{ d: "apache.access", n: "72" }, { d: "apache.access.unparsed", n: "3" }, { d: "apache.error", n: "3" }, { d: "apache.error.unparsed", n: "3" }]);
+    expect(ds).toEqual([{ d: "apache.access", n: "72" }, { d: "apache.access.unparsed", n: "3" }, { d: "apache.error", n: "3" }, { d: "apache.error.unparsed", n: "3" },
+      { d: "auditd.log", n: "1" }, { d: "system.auth", n: "2" }]);
+    // the fixture's secure has no year: 2026 comes from the listing mtime; times are host local (+07:00, learnt from the access logs)
+    expect(await rows(inc, `SELECT strftime("@timestamp" AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S') t, "event.action" a, "event.outcome" o, "user.name" u
+      FROM events WHERE "event.dataset" = 'system.auth' ORDER BY line_no`)).toEqual([
+      { t: "2026-01-01T00:00:01", a: "ssh_login", o: "failure", u: "admin" }, { t: "2026-01-01T00:00:09", a: "ssh_login", o: "success", u: "deploy" }]);
 
     const d = (await app.inject({ url: "/api/incidents/sample-incident" })).json();
     expect(d.hosts.map((h: any) => h.hostname)).toEqual(["WEB01"]);
-    expect(d.hosts[0]).toMatchObject({ acquisitions: 8, events: 81 }); // 75 access + 6 error_log lines
+    expect(d.hosts[0]).toMatchObject({ acquisitions: 8, events: 84 }); // 75 access + 6 error_log + 2 secure + 1 audit lines
     expect(d.acquisitions.every((a: any) => a.files > 0)).toBe(true);
-    expect((await app.inject({ url: "/api/incidents" })).json()).toMatchObject([{ id: "sample-incident", hosts: 1, events: 81 }]);
+    expect((await app.inject({ url: "/api/incidents" })).json()).toMatchObject([{ id: "sample-incident", hosts: 1, events: 84 }]);
     expect(d.acquisitions.map((a: any) => a.kind).sort()).toEqual(["data_volatile", "etc_httpd", "etc_httpd_logs", "httpd_errors", "system", "tmp", "var_log", "var_www"]);
     await app.close();
   });
