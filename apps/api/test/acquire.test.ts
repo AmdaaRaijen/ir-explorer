@@ -96,6 +96,9 @@ describe("acquisition script", () => {
       expect(listing).toContain("big.bin"); // but the listing is complete
       expect(listing).toContain("index.php");
       expect(listing).toMatch(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ [+-]\d{4} /); // full-iso
+      const times = readFileSync(path.join(d("var_www"), "var_www_times.txt"), "utf8");
+      expect(times).toMatch(/^\d+\.\d+ \d+\.\d+ \/var\/www\/html\/shop\/index\.php$/m); // server path, ROOT stripped
+      expect(times).toContain("/var/www/html/shop/big.bin"); // complete, like the listing
       const sums = readFileSync(path.join(d("var_www"), "var_www_original.sha256"), "utf8").trim().split("\n");
       expect(sums.length).toBe(1);
       expect(sums[0]).toContain(createHash("sha256").update("<?php echo 1;\n").digest("hex"));

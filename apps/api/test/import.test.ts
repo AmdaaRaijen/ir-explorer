@@ -117,6 +117,24 @@ describe("import end to end", () => {
     await app.close();
   });
 
+  it("takes atime/ctime from <kind>_times.txt, also for listing-only files; never from our own copy", async () => {
+    const app = buildApp();
+    await importFixture(app);
+    const inc = await incidentDb("sample-incident");
+    const t = await rows<any>(inc,
+      `SELECT path, strftime(atime AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S') AS a, strftime(ctime AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S') AS c
+       FROM files WHERE path IN ('/var/www/html/shop/uploads/shell.php', '/var/www/html/shop/missing_backdoor.php', '/var/www/html/shop/index.php') ORDER BY path`);
+    expect(t).toEqual([
+      { path: "/var/www/html/shop/index.php", a: null, c: null },
+      { path: "/var/www/html/shop/missing_backdoor.php", a: "2025-12-04T01:02:03", c: "2025-12-02T21:15:09" },
+      { path: "/var/www/html/shop/uploads/shell.php", a: "2025-12-05T08:00:00", c: "2025-12-02T21:15:09" },
+    ]);
+    const [{ host_id }] = await rows<any>(inc, `SELECT host_id FROM files WHERE path = '/var/www/html/shop/uploads/shell.php'`);
+    const tree = (await app.inject({ url: `/api/incidents/sample-incident/hosts/${host_id}/tree?path=/var/www/html/shop/uploads` })).json();
+    expect(tree.entries.find((e: any) => e.name === "shell.php")).toMatchObject({ atime: "2025-12-05T08:00:00.000000Z", ctime: "2025-12-02T21:15:09.000000Z" });
+    await app.close();
+  });
+
   it("re-import does not duplicate rows and keeps ids", async () => {
     const app = buildApp();
     await importFixture(app);
@@ -204,7 +222,7 @@ describe("preview and exclude", () => {
       "WEB01_etc_httpd", "WEB01_etc_httpd_logs", "WEB01_system", "WEB01_tmp",
     ]);
     expect(body.artifacts[0]).toEqual({ name: "WEB01_20260101T000000Z_var_log", host: "WEB01", kind: "var_log", acquiredAt: "2026-01-01T00:00:00Z", files: 1 });
-    expect(body.artifacts[1].files).toBe(2); // prefix dir + listing
+    expect(body.artifacts[1].files).toBe(3); // prefix dir + listing + times
     expect((await app.inject({ url: "/api/incidents/pv" })).json().acquisitions).toEqual([]);
     await app.close();
   });

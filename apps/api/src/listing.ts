@@ -7,6 +7,17 @@ export interface ListingEntry {
 const ENTRY =
   /^([-dlcbpsD])([rwxsStTl-]{9})[.+@]?\s+\d+\s+(\S+)\s+(\S+)\s+(\d+(?:,\s*\d+)?)\s+(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})(?:\.(\d+))?\s+([+-]\d{4}) (.+)$/;
 
+/** `<kind>_times.txt` from the acquisition script (find -printf '%A@ %C@ /%p\n'): path -> atime/ctime as ISO UTC; other lines are ignored */
+export function parseTimes(text: string): Map<string, { atime: string; ctime: string }> {
+  const out = new Map<string, { atime: string; ctime: string }>();
+  const iso = (s: string) => new Date(Math.round(Number(s) * 1000)).toISOString();
+  for (const raw of text.split("\n")) {
+    const m = /^(\d+(?:\.\d+)?) (\d+(?:\.\d+)?) (\/.*)$/.exec(raw.replace(/\r$/, ""));
+    if (m) out.set(m[3], { atime: iso(m[1]), ctime: iso(m[2]) });
+  }
+  return out;
+}
+
 export function parseListing(text: string): ListingEntry[] {
   const out: ListingEntry[] = [];
   let dir: string | null = null;

@@ -4,7 +4,7 @@ import { readdir, lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import { catalogDb, hid, incidentDb, rows } from "./db.js";
 import { dedupeRotations, ingestAccessLog, isAccessLogPath } from "./access.js";
-import { parseListing, type ListingEntry } from "./listing.js";
+import { parseListing, parseTimes, type ListingEntry } from "./listing.js";
 import { resolveIncident } from "./resolve.js";
 
 export interface Artifact { host: string; acquiredAt: string | null; kind: string; dir: string }
@@ -41,6 +41,7 @@ export async function previewArtifacts(root: string) {
 export interface FileRow {
   path: string; stored_path: string | null; type: string; size: number | null; mode: string | null;
   owner: string | null; group: string | null; link_target: string | null; mtime: string | null; sha256: string | null;
+  atime: string | null; ctime: string | null;
 }
 
 const TOP = new Set(["etc", "var", "tmp", "usr", "home", "root", "opt", "srv", "boot", "run", "proc"]);
@@ -66,6 +67,7 @@ export async function walkTree(artifactDir: string): Promise<FileRow[]> {
     out.push({
       path: p, stored_path: abs, type, size: st.size, mode: null, owner: null, group: null, link_target: null,
       mtime: st.mtime.toISOString(), sha256: type === "f" ? await sha256(abs) : null,
+      atime: null, ctime: null, // our copy's atime/ctime say nothing about the server; they only come from <kind>_times.txt
     });
   };
   const walk = async (dir: string, root: string, base: string) => {
@@ -84,16 +86,17 @@ export async function walkTree(artifactDir: string): Promise<FileRow[]> {
   return out;
 }
 
-/** merge by path: listing = original server metadata, tree = where the bytes are */
-export function mergeFiles(tree: FileRow[], listing: ListingEntry[]): FileRow[] {
+/** merge by path: listing = original server metadata, tree = where the bytes are, times = server atime/ctime */
+export function mergeFiles(tree: FileRow[], listing: ListingEntry[], times: Map<string, { atime: string; ctime: string }>): FileRow[] {
   const byPath = new Map(tree.map((f) => [f.path, f]));
   for (const l of listing) {
     const t = byPath.get(l.path);
     byPath.set(l.path, {
       path: l.path, stored_path: t?.stored_path ?? null, type: l.type, size: l.size ?? t?.size ?? null, mode: l.mode,
-      owner: l.owner, group: l.group, link_target: l.linkTarget, mtime: l.mtime, sha256: t?.sha256 ?? null,
+      owner: l.owner, group: l.group, link_target: l.linkTarget, mtime: l.mtime, sha256: t?.sha256 ?? null, atime: null, ctime: null,
     });
   }
+  for (const f of byPath.values()) Object.assign(f, times.get(f.path));
   return [...byPath.values()];
 }
 
@@ -106,11 +109,13 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
   await rows(cat, `INSERT OR REPLACE INTO acquisitions VALUES ($1, $2, $3, $4, CAST($5 AS TIMESTAMPTZ), now())`, [acqId, hostId, a.kind, a.dir, a.acquiredAt]);
 
   const listing: ListingEntry[] = [];
+  const times = new Map<string, { atime: string; ctime: string }>();
   for (const e of await readdir(a.dir, { withFileTypes: true })) {
     // loop, not push(...x): real listings have 500k+ entries, which overflow the call stack as spread arguments
     if (e.isFile() && e.name.endsWith("_listing.txt")) for (const l of parseListing(await readFile(path.join(a.dir, e.name), "utf8"))) listing.push(l);
+    if (e.isFile() && e.name.endsWith("_times.txt")) for (const [p, v] of parseTimes(await readFile(path.join(a.dir, e.name), "utf8"))) times.set(p, v);
   }
-  const files = mergeFiles(await walkTree(a.dir), listing);
+  const files = mergeFiles(await walkTree(a.dir), listing, times);
   const fileId = (p: string) => hid(acqId, p);
 
   const c = await (await incidentDb(incidentId)).connect();
@@ -120,15 +125,18 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
     await c.run(`DELETE FROM events WHERE acquisition_id = $1`, [acqId]);
     await c.run(`DELETE FROM files WHERE acquisition_id = $1`, [acqId]);
     // stage as text, cast in SQL: the appender is strict about column types
-    await c.run(`CREATE OR REPLACE TEMP TABLE stage_files(id VARCHAR, host_id VARCHAR, acquisition_id VARCHAR, path VARCHAR, stored_path VARCHAR, type VARCHAR, size VARCHAR, mode VARCHAR, owner VARCHAR, "group" VARCHAR, link_target VARCHAR, mtime VARCHAR, sha256 VARCHAR)`);
+    await c.run(`CREATE OR REPLACE TEMP TABLE stage_files(id VARCHAR, host_id VARCHAR, acquisition_id VARCHAR, path VARCHAR, stored_path VARCHAR, type VARCHAR, size VARCHAR, mode VARCHAR, owner VARCHAR, "group" VARCHAR, link_target VARCHAR, mtime VARCHAR, sha256 VARCHAR, atime VARCHAR, ctime VARCHAR)`);
     const app = await c.createAppender("stage_files");
     const s = (v: string | number | null) => (v === null ? app.appendNull() : app.appendVarchar(String(v)));
     for (const f of files) {
-      for (const v of [fileId(f.path), hostId, acqId, f.path, f.stored_path, f.type, f.size, f.mode, f.owner, f.group, f.link_target, f.mtime, f.sha256]) s(v);
+      for (const v of [fileId(f.path), hostId, acqId, f.path, f.stored_path, f.type, f.size, f.mode, f.owner, f.group, f.link_target, f.mtime, f.sha256, f.atime, f.ctime]) s(v);
       app.endRow();
     }
     app.closeSync();
-    await c.run(`INSERT INTO files SELECT id, host_id, acquisition_id, path, stored_path, type, CAST(size AS BIGINT), mode, owner, "group", link_target, CAST(mtime AS TIMESTAMPTZ), sha256 FROM stage_files`);
+    // named columns: older DBs got atime/ctime by ALTER, so their column order differs
+    await c.run(`INSERT INTO files (id, host_id, acquisition_id, path, stored_path, type, size, mode, owner, "group", link_target, mtime, sha256, atime, ctime)
+      SELECT id, host_id, acquisition_id, path, stored_path, type, CAST(size AS BIGINT), mode, owner, "group", link_target, CAST(mtime AS TIMESTAMPTZ), sha256,
+             CAST(atime AS TIMESTAMPTZ), CAST(ctime AS TIMESTAMPTZ) FROM stage_files`);
 
     const logFiles = new Map(files.filter((f) => f.type === "f" && f.stored_path && isAccessLogPath(f.path)).map((f) => [f.path, f]));
     const { keep, skipped } = dedupeRotations([...logFiles.keys()]);

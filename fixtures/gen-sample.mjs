@@ -129,6 +129,14 @@ put(www + "var_www_listing.txt", [
   "",
 ].join("\n"));
 
+// atime/ctime as the acquisition script writes them (find -printf '%A@ %C@ /%p\n'); files not in it keep atime/ctime NULL
+const T = (iso) => `${Date.parse(iso) / 1000}.000000000`;
+put(www + "var_www_times.txt", [
+  `${T("2025-12-05T08:00:00Z")} ${T("2025-12-02T21:15:09Z")} /var/www/html/shop/uploads/shell.php`,
+  `${T("2025-12-04T01:02:03Z")} ${T("2025-12-02T21:15:09Z")} /var/www/html/shop/missing_backdoor.php`,
+  "",
+].join("\n"));
+
 // same log reached through the /etc/httpd/logs symlink on the server: byte-identical, must be ingested once
 put("WEB01_etc_httpd_logs/var_log/etc/httpd/logs/shop_access.log", shopLog);
 

@@ -19,10 +19,10 @@ const Editor = dynamic(
   { ssr: false, loading: () => <Skeleton rows={12} /> },
 );
 
-interface Entry { name: string; path: string; id: string | null; type: string; size: number | null; mode: string | null; owner: string | null; group: string | null; link_target: string | null; mtime: string | null; has_content: boolean; child_count: number }
+interface Entry { name: string; path: string; id: string | null; type: string; size: number | null; mode: string | null; owner: string | null; group: string | null; link_target: string | null; mtime: string | null; atime: string | null; ctime: string | null; has_content: boolean; child_count: number }
 interface Tree { path: string; entries: Entry[]; truncated: boolean }
 interface FileDetail {
-  id: string; host_id: string; path: string; type: string; size: number | null; mode: string | null; owner: string | null; group: string | null; mtime: string | null;
+  id: string; host_id: string; path: string; type: string; size: number | null; mode: string | null; owner: string | null; group: string | null; mtime: string | null; atime: string | null; ctime: string | null;
   sha256: string | null; has_content: boolean; content: string | null; binary: boolean; truncated: boolean; reason: string | null; link_target: string | null;
 }
 interface Requests { total: number; first_seen: string | null; last_seen: string | null; top_ips: { value: string; count: number }[]; statuses: { status: number | null; count: number }[]; kql: string }
@@ -197,17 +197,17 @@ export default function SourcePage() {
 
           {state === "dir" && dirListing && (
             <table className="t">
-              <thead><tr><th>Name</th><th className="num">Size</th><th>Owner</th><th>Mode</th><th>Modified</th><th>Content</th></tr></thead>
+              <thead><tr><th>Name</th><th className="num">Size</th><th>Owner</th><th>Mode</th><th>Modified</th><th title="Last access on the server (atime)">Accessed</th><th title="Last inode change on the server (ctime)">Changed</th><th>Content</th></tr></thead>
               <tbody>
                 {dirListing.entries.map((e) => (
                   <tr key={e.path}>
                     <td className="mono"><Link href={sourceUrl(id, hostId, e.path)}>{e.name}{e.type === "d" ? "/" : ""}</Link></td>
                     <td className="num mono">{e.type === "d" ? `${e.child_count} items` : fmtSize(e.size)}</td>
-                    <td className="mono">{e.owner ? `${e.owner}:${e.group}` : "-"}</td><td className="mono">{e.mode ?? "-"}</td><td className="mono">{fmtTime(e.mtime)}</td>
+                    <td className="mono">{e.owner ? `${e.owner}:${e.group}` : "-"}</td><td className="mono">{e.mode ?? "-"}</td><td className="mono">{fmtTime(e.mtime)}</td><td className="mono">{fmtTime(e.atime)}</td><td className="mono">{fmtTime(e.ctime)}</td>
                     <td>{e.type === "f" ? (e.has_content ? <Badge kind="ok">acquired</Badge> : <Badge kind="warn">listing only</Badge>) : ""}</td>
                   </tr>
                 ))}
-                {dirListing.entries.length === 0 && <tr><td colSpan={6} className="empty">Nothing at {fullPath} for this host.</td></tr>}
+                {dirListing.entries.length === 0 && <tr><td colSpan={8} className="empty">Nothing at {fullPath} for this host.</td></tr>}
               </tbody>
             </table>
           )}
@@ -221,6 +221,8 @@ export default function SourcePage() {
                   <span>{file.owner ? `${file.owner}:${file.group}` : "owner unknown"}</span>
                   <span className="mono">{file.mode ?? "-"}</span>
                   <span>modified {fmtTime(file.mtime)}</span>
+                  <span title="atime">accessed {fmtTime(file.atime)}</span>
+                  <span title="ctime">changed {fmtTime(file.ctime)}</span>
                   {file.sha256 && <span className="mono" title={file.sha256}>sha256 {file.sha256.slice(0, 12)}... <CopyButton text={file.sha256} label="copy sha256" /></span>}
                   {file.has_content && <a className="btn sm" href={`/api/incidents/${id}/files/${file.id}/raw`} download>Download raw</a>}
                 </div>

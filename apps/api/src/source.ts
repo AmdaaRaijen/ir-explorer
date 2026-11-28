@@ -61,7 +61,8 @@ export function registerSource(app: FastifyInstance) {
         `WITH x AS (SELECT substr(path, $3) AS rest, * FROM files WHERE host_id = $1 AND starts_with(path, $2) AND length(path) >= $3),
          own AS (
            SELECT rest AS name, id, type, CAST(size AS DOUBLE) AS size, mode, owner, "group", link_target,
-                  strftime(mtime AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS mtime, stored_path IS NOT NULL AS has_content
+                  strftime(mtime AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS mtime, strftime(atime AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS atime,
+                  strftime(ctime AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS ctime, stored_path IS NOT NULL AS has_content
            FROM x WHERE strpos(rest, '/') = 0 AND rest <> ''
            QUALIFY row_number() OVER (PARTITION BY rest ORDER BY (stored_path IS NOT NULL) DESC, acquisition_id) = 1),
          sub AS (SELECT split_part(rest, '/', 1) AS name, count(DISTINCT split_part(rest, '/', 2)) AS child_count FROM x WHERE strpos(rest, '/') > 0 GROUP BY 1),
@@ -70,7 +71,7 @@ export function registerSource(app: FastifyInstance) {
         [req.params.hostId, prefix, prefix.length + 1]);
       const entries = got.slice(0, MAX_TREE).map((r) => ({
         name: r.name, path: prefix + r.name, id: r.id, type: r.type ?? "d", size: r.size === null ? null : Number(r.size),
-        mode: r.mode, owner: r.owner, group: r.group, link_target: r.link_target, mtime: r.mtime,
+        mode: r.mode, owner: r.owner, group: r.group, link_target: r.link_target, mtime: r.mtime, atime: r.atime, ctime: r.ctime,
         has_content: !!r.has_content, child_count: Number(r.child_count),
       }));
       return { path: dir, entries, truncated: got.length > MAX_TREE };
@@ -88,7 +89,7 @@ export function registerSource(app: FastifyInstance) {
       const [host] = await rows(await catalogDb(), `SELECT id, hostname FROM hosts WHERE id = $1`, [f.host_id]);
       const meta = {
         id: f.id, host_id: f.host_id, host: host ?? null, acquisition_id: f.acquisition_id, path: f.path, type: f.type, size: f.size === null ? null : Number(f.size),
-        mode: f.mode, owner: f.owner, group: f.group, link_target: f.link_target, mtime: f.mtime, sha256: f.sha256, has_content: !!f.stored_path,
+        mode: f.mode, owner: f.owner, group: f.group, link_target: f.link_target, mtime: f.mtime, atime: f.atime, ctime: f.ctime, sha256: f.sha256, has_content: !!f.stored_path,
       };
       if (f.type !== "f" || !f.stored_path) return { ...meta, content: null, binary: false, truncated: false, reason: f.type !== "f" ? "not a regular file" : "listing only" };
       const buf = await readEvidence(f.stored_path, MAX_TEXT + 1);

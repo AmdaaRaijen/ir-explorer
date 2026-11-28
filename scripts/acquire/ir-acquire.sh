@@ -86,8 +86,8 @@ collect_volatile() {
 }
 
 # collect_files KIND MAX_MB PATH...   (PATH is an absolute server path; MAX_MB 0 = no limit)
-# Copies the tree to <KIND>/<absolute tree>, writes <KIND>_listing.txt (complete, also for files that were not copied)
-# and <KIND>_original.sha256 (of the copied files, computed here on the server).
+# Copies the tree to <KIND>/<absolute tree>, writes <KIND>_listing.txt (complete, also for files that were not copied),
+# <KIND>_times.txt ("<atime epoch> <ctime epoch> <path>", complete) and <KIND>_original.sha256 (of the copied files, computed here on the server).
 collect_files() {
   local kind="$1" maxmb="$2"; shift 2
   local d="$OUT/${HOST}_${TS}_${kind}" err p
@@ -100,6 +100,8 @@ collect_files() {
   err="$d/${kind}_errors.txt"
   say "[$kind] copying: ${present[*]}"
   if [ "$maxmb" -gt 0 ]; then prune=( -not \( -type f -size "+${maxmb}M" \) ); fi
+  # atime/ctime of the SOURCE, before tar reads the files (reading them updates atime); ls -l only shows mtime
+  ( cd "${ROOT:-/}" && find "${present[@]}" -printf '%A@ %C@ /%p\n' ) > "$d/${kind}_times.txt" 2>>"$err"
   # find lists every entry (no symlink following), tar stores exactly that list and keeps modes and mtimes
   ( cd "${ROOT:-/}" && find "${present[@]}" "${prune[@]}" -print0 2>>"$err" | tar --null --no-recursion -T - -cf - 2>>"$err" ) \
     | tar -xf - -C "$d/$kind" 2>>"$err"

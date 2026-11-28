@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseListing } from "../src/listing.js";
+import { parseListing, parseTimes } from "../src/listing.js";
 
 const SAMPLE = `/var/www/html:
 total 8
@@ -42,5 +42,14 @@ describe("parseListing", () => {
   it("handles device nodes and the root dir", () => {
     expect(e[2].size).toBeNull();
     expect(e[3].path).toBe("/a.txt");
+  });
+});
+
+describe("parseTimes", () => {
+  it("maps path to atime/ctime in UTC, keeps spaces in names, ignores other lines", () => {
+    const t = parseTimes(["1764700205.1234567890 1764600000.0000000000 /var/www/html/my file.php", "find: '/x': Permission denied", "1764700205 1764700206 /tmp/.x\r", ""].join("\n"));
+    expect([...t.keys()]).toEqual(["/var/www/html/my file.php", "/tmp/.x"]);
+    expect(t.get("/var/www/html/my file.php")).toEqual({ atime: "2025-12-02T18:30:05.123Z", ctime: "2025-12-01T14:40:00.000Z" });
+    expect(t.get("/tmp/.x")!.ctime).toBe("2025-12-02T18:30:06.000Z");
   });
 });
