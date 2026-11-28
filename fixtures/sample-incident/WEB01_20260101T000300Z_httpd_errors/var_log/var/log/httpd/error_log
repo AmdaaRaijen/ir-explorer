@@ -1,0 +1,6 @@
+[Thu Jan 01 07:00:00.000000 2026] [core:notice] [pid 900] AH00094: Command line: '/usr/sbin/httpd -D FOREGROUND'
+[Thu Jan 01 07:30:05.123456 2026] [php7:warn] [pid 901] [client 192.0.2.66:51234] PHP Warning:  include(/tmp/.x): failed to open stream: No such file or directory in /var/www/html/shop/uploads/x.php on line 1, referer: http://shop.example.test/
+[Thu Jan 01 07:31:00.000000 2026] [php7:error] [pid 902] [client 192.0.2.66:51240] PHP Fatal error:  Uncaught Error: Call to undefined function x() in /var/www/html/shop/uploads/gone.php:7
+Stack trace:
+#0 {main}
+  thrown in /var/www/html/shop/uploads/gone.php on line 7

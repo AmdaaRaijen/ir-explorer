@@ -32,7 +32,10 @@ const INCIDENT = [
     "url.path" VARCHAR, "url.query" VARCHAR, "url.original" VARCHAR, "url.decoded" VARCHAR, "http.version" VARCHAR,
     "http.response.status_code" INTEGER, "http.response.body.bytes" BIGINT, "http.request.referrer" VARCHAR,
     "user_agent.original" VARCHAR, "user.name" VARCHAR,
-    "ir.vhost_id" VARCHAR, "ir.code.file_id" VARCHAR, "ir.code.line" INTEGER, "ir.code.symbol" VARCHAR, "ir.code.method" VARCHAR)`,
+    "ir.vhost_id" VARCHAR, "ir.code.file_id" VARCHAR, "ir.code.line" INTEGER, "ir.code.symbol" VARCHAR, "ir.code.method" VARCHAR,
+    "log.level" VARCHAR, "process.pid" INTEGER, "log.origin.file.name" VARCHAR, "log.origin.file.line" INTEGER)`,
+  // incident DBs created before the error log parser; inserts name their columns, so the order does not matter
+  ...[`"log.level" VARCHAR`, `"process.pid" INTEGER`, `"log.origin.file.name" VARCHAR`, `"log.origin.file.line" INTEGER`].map((c) => `ALTER TABLE events ADD COLUMN IF NOT EXISTS ${c}`),
 ];
 
 const open = new Map<string, Promise<DuckDBInstance>>();

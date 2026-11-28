@@ -50,13 +50,13 @@ const DECODE = `try(url_decode(replace(${unescape(nd("r.target"))}, '+', ' ')))`
 
 export interface LogRef { hostId: string; acquisitionId: string; fileId: string; path: string; storedPath: string }
 
-/** Stream one file into a temp table, then parse it with DuckDB SQL into events. Returns the line count. */
-export async function ingestAccessLog(c: DuckDBConnection, f: LogRef): Promise<number> {
+/** stream one file into TEMP TABLE stage_lines(line_no, message); returns the line count */
+export async function stageLines(c: DuckDBConnection, storedPath: string): Promise<number> {
   await c.run(`CREATE OR REPLACE TEMP TABLE stage_lines(line_no INTEGER, message VARCHAR)`);
   const app = await c.createAppender("stage_lines");
   let n = 0;
   try {
-    for await (const [no, l] of lines(f.storedPath)) {
+    for await (const [no, l] of lines(storedPath)) {
       app.appendInteger(no);
       app.appendVarchar(l);
       app.endRow();
@@ -65,9 +65,17 @@ export async function ingestAccessLog(c: DuckDBConnection, f: LogRef): Promise<n
   } finally {
     app.closeSync();
   }
+  return n;
+}
+
+/** Stream one file into a temp table, then parse it with DuckDB SQL into events. Returns the line count. */
+export async function ingestAccessLog(c: DuckDBConnection, f: LogRef): Promise<number> {
+  const n = await stageLines(c, f.storedPath);
   const dataset = f.path.startsWith("/var/log/nginx/") ? "nginx.access" : "apache.access";
   await c.run(
-    `INSERT INTO events
+    `INSERT INTO events (id, host_id, acquisition_id, file_id, line_no, "@timestamp", "event.dataset", message, "source.ip", "http.request.method",
+       "url.path", "url.query", "url.original", "url.decoded", "http.version", "http.response.status_code", "http.response.body.bytes",
+       "http.request.referrer", "user_agent.original", "user.name")
      WITH a AS (
        SELECT line_no, message, regexp_extract(message, '${LOG_RE}', ['ip','user','ts','req','status','bytes','ref','ua']) AS m,
               regexp_matches(message, '${LOG_RE}') AS ok FROM stage_lines),
@@ -88,8 +96,7 @@ export async function ingestAccessLog(c: DuckDBConnection, f: LogRef): Promise<n
        TRY_CAST(${nd("m.bytes")} AS BIGINT),
        ${nd("m.ref")},
        ${nd("m.ua")},
-       ${nd("m.user")},
-       NULL, NULL, NULL, NULL, NULL
+       ${nd("m.user")}
      FROM b`,
     [f.acquisitionId, f.path, f.hostId, f.fileId],
   );

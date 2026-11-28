@@ -9,6 +9,7 @@ import { FIXTURE, useTmp } from "./helpers.js";
 
 const t = useTmp();
 const LOGDIR = path.join(FIXTURE, "WEB01_20260101T000000Z_var_log/var_log/var/log/httpd");
+const ERRLOG = "WEB01_20260101T000300Z_httpd_errors/var_log/var/log/httpd/error_log";
 const readLines = (f: string) => {
   const b = readFileSync(path.join(LOGDIR, f));
   const s = (f.endsWith(".gz") ? gunzipSync(b) : b).toString("utf8");
@@ -30,7 +31,7 @@ describe("artifact scan and path stripping", () => {
     expect(parseArtifactName("notes")).toBeNull();
   });
   it("finds both fixture artifacts", async () => {
-    expect((await scanArtifacts(FIXTURE)).map((a) => a.kind).sort()).toEqual(["data_volatile", "etc_httpd", "etc_httpd_logs", "system", "tmp", "var_log", "var_www"]);
+    expect((await scanArtifacts(FIXTURE)).map((a) => a.kind).sort()).toEqual(["data_volatile", "etc_httpd", "etc_httpd_logs", "httpd_errors", "system", "tmp", "var_log", "var_www"]);
   });
   it("maps prefix dirs: absolute trees vs contents-of-dir (name with _ as /)", () => {
     expect(prefixBase("var_log", ["var"])).toBe("");
@@ -60,7 +61,11 @@ describe("import end to end", () => {
     const total = kept.reduce((s, n) => s + readLines(n).length, 0);
     expect(total).toBe(59 + 10 + 6);
     const inc = await incidentDb("sample-incident");
-    expect((await rows(inc, `SELECT count(*) AS n FROM events`))[0].n).toBe(String(total));
+    const errLines = readFileSync(path.join(FIXTURE, ERRLOG), "utf8").replace(/\n$/, "").split("\n");
+    expect((await rows(inc, `SELECT count(*) AS n FROM events`))[0].n).toBe(String(total + errLines.length));
+    const err = await rows<any>(inc, `SELECT e.line_no, e.message FROM events e JOIN files f ON f.id = e.file_id WHERE f.path = '/var/log/httpd/error_log' ORDER BY 1`);
+    expect(err.map((r) => r.message)).toEqual(errLines);
+    expect(err.map((r) => r.line_no)).toEqual(errLines.map((_, i) => i + 1));
 
     for (const n of kept) {
       const want = readLines(n);
@@ -73,14 +78,14 @@ describe("import end to end", () => {
       expect(got.map((r) => r.line_no)).toEqual(want.map((_, i) => i + 1));
     }
     const ds = await rows<any>(inc, `SELECT "event.dataset" d, count(*) n FROM events GROUP BY 1 ORDER BY 1`);
-    expect(ds).toEqual([{ d: "apache.access", n: "72" }, { d: "apache.access.unparsed", n: "3" }]);
+    expect(ds).toEqual([{ d: "apache.access", n: "72" }, { d: "apache.access.unparsed", n: "3" }, { d: "apache.error", n: "3" }, { d: "apache.error.unparsed", n: "3" }]);
 
     const d = (await app.inject({ url: "/api/incidents/sample-incident" })).json();
     expect(d.hosts.map((h: any) => h.hostname)).toEqual(["WEB01"]);
-    expect(d.hosts[0]).toMatchObject({ acquisitions: 7, events: 75 });
+    expect(d.hosts[0]).toMatchObject({ acquisitions: 8, events: 81 }); // 75 access + 6 error_log lines
     expect(d.acquisitions.every((a: any) => a.files > 0)).toBe(true);
-    expect((await app.inject({ url: "/api/incidents" })).json()).toMatchObject([{ id: "sample-incident", hosts: 1, events: 75 }]);
-    expect(d.acquisitions.map((a: any) => a.kind).sort()).toEqual(["data_volatile", "etc_httpd", "etc_httpd_logs", "system", "tmp", "var_log", "var_www"]);
+    expect((await app.inject({ url: "/api/incidents" })).json()).toMatchObject([{ id: "sample-incident", hosts: 1, events: 81 }]);
+    expect(d.acquisitions.map((a: any) => a.kind).sort()).toEqual(["data_volatile", "etc_httpd", "etc_httpd_logs", "httpd_errors", "system", "tmp", "var_log", "var_www"]);
     await app.close();
   });
 
@@ -152,7 +157,7 @@ describe("import end to end", () => {
     expect(jobs.every((j: any) => j.status === "done")).toBe(true);
     expect(await snap()).toEqual(before);
     expect(before.hosts).toBe("1");
-    expect(before.acq).toBe("7");
+    expect(before.acq).toBe("8");
     await app.close();
   });
 
@@ -218,7 +223,7 @@ describe("preview and exclude", () => {
     const body = r.json();
     expect(body.unmatched).toEqual(["notes"]);
     expect(body.artifacts.map((a: any) => a.name)).toEqual([
-      "WEB01_20260101T000000Z_var_log", "WEB01_20260101T000100Z_var_www", "WEB01_20260101T000200Z_data_volatile",
+      "WEB01_20260101T000000Z_var_log", "WEB01_20260101T000100Z_var_www", "WEB01_20260101T000200Z_data_volatile", "WEB01_20260101T000300Z_httpd_errors",
       "WEB01_etc_httpd", "WEB01_etc_httpd_logs", "WEB01_system", "WEB01_tmp",
     ]);
     expect(body.artifacts[0]).toEqual({ name: "WEB01_20260101T000000Z_var_log", host: "WEB01", kind: "var_log", acquiredAt: "2026-01-01T00:00:00Z", files: 1 });
@@ -234,7 +239,7 @@ describe("preview and exclude", () => {
     expect(r.statusCode).toBe(202);
     await idle("pv");
     const d = (await app.inject({ url: "/api/incidents/pv" })).json();
-    expect(d.acquisitions.map((a: any) => a.kind).sort()).toEqual(["data_volatile", "etc_httpd", "etc_httpd_logs", "var_log", "var_www"]);
+    expect(d.acquisitions.map((a: any) => a.kind).sort()).toEqual(["data_volatile", "etc_httpd", "etc_httpd_logs", "httpd_errors", "var_log", "var_www"]);
     const f = await rows(await incidentDb("pv"), `SELECT 1 FROM files WHERE path = '/tmp/.x' OR path = '/var/log/secure'`);
     expect(f).toEqual([]);
     for (const bad of [["../x"], ["a/b"], ["a\\b"], [".."], [""], "WEB01_tmp"]) {

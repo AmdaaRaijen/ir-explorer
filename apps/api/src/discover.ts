@@ -57,12 +57,18 @@ export const STEPS: [string, number][] = [
 export const pickStep = (lo: number, hi: number) =>
   STEPS.find(([, ms]) => Math.floor(hi / ms) - Math.floor(lo / ms) + 1 <= 100) ?? STEPS[STEPS.length - 1];
 
-/** add the (virtual) `ir.code.path` of the resolved file, so the UI can link to the Source page without another request per row */
+/** add the (virtual) `ir.code.path` and `ir.code.mtime` of the resolved file, so the UI can link to the Source page without another request per row */
 async function attachCodePath(inc: Awaited<ReturnType<typeof incidentDb>>, list: Record<string, any>[]) {
   const ids = [...new Set(list.map((r) => r["ir.code.file_id"]).filter((x): x is string => !!x))];
   if (!ids.length) return;
-  const paths = new Map((await rows<{ id: string; path: string }>(inc, `SELECT id, path FROM files WHERE id IN (${ids.map(() => "?").join(", ")})`, ids)).map((r) => [r.id, r.path]));
-  for (const r of list) if (r["ir.code.file_id"]) r["ir.code.path"] = paths.get(r["ir.code.file_id"]) ?? null;
+  const files = new Map((await rows<{ id: string; path: string; mtime: string | null }>(inc,
+    `SELECT id, path, strftime(mtime AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS mtime FROM files WHERE id IN (${ids.map(() => "?").join(", ")})`, ids)).map((r) => [r.id, r]));
+  for (const r of list) {
+    const f = r["ir.code.file_id"] && files.get(r["ir.code.file_id"]);
+    if (!f) continue;
+    r["ir.code.path"] = f.path;
+    r["ir.code.mtime"] = f.mtime; // the code is what was acquired; a newer mtime means it changed after the request
+  }
 }
 
 export function registerDiscover(app: FastifyInstance) {

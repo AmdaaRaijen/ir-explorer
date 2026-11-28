@@ -23,7 +23,8 @@ const allLines = present.filter((n) => !(n.endsWith(".gz") && present.includes(n
 async function setup() {
   const app = buildApp();
   await app.inject({ method: "POST", url: "/api/incidents", payload: { name: "Disc" } });
-  await app.inject({ method: "POST", url: "/api/incidents/disc/import", payload: { path: FIXTURE } });
+  // the error log folder is covered by the import and resolver tests; these are about the 75 access lines
+  await app.inject({ method: "POST", url: "/api/incidents/disc/import", payload: { path: FIXTURE, exclude: ["WEB01_20260101T000300Z_httpd_errors"] } });
   await idle("disc");
   const get = async (p: string, query: Record<string, string | number> = {}) => {
     const r = await app.inject({ url: `/api/incidents/disc/events/${p}`, query: query as any });

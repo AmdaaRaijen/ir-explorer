@@ -84,6 +84,7 @@ export default function EventDetail({ incident, id, tz }: { incident: string; id
     <div className="detail" onClick={(e) => e.stopPropagation()}>
       <div className="muted" style={{ marginBottom: 6 }}>
         <b className="mono" style={{ color: "var(--text)" }}>{d.host?.hostname ?? "?"}</b> : <span className="mono">{d.file?.path ?? "?"}</span> : line <span className="mono">{d.line_no}</span>
+        {" "}<a href={`/incidents/${incident}/events/${id}${tz ? `?tz=${encodeURIComponent(tz)}` : ""}`} target="_blank" rel="noopener">permalink</a>
       </div>
       <div className="dtabs" role="tablist">
         {TABS.map((t) => (

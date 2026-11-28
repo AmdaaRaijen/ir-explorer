@@ -1,9 +1,11 @@
+import type { DuckDBConnection } from "@duckdb/node-api";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readdir, lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import { catalogDb, hid, incidentDb, rows } from "./db.js";
 import { dedupeRotations, ingestAccessLog, isAccessLogPath } from "./access.js";
+import { ingestErrorLog, isErrorLogPath } from "./errorlog.js";
 import { parseListing, parseTimes, type ListingEntry } from "./listing.js";
 import { resolveIncident } from "./resolve.js";
 
@@ -100,6 +102,23 @@ export function mergeFiles(tree: FileRow[], listing: ListingEntry[], times: Map<
   return [...byPath.values()];
 }
 
+/**
+ * UTC offset ("+07:00") for logs that have none: hosts.timezone, else the most common offset in this host's access logs (then saved to hosts.timezone).
+ * shortcut: 00_time.txt from the volatile acquisition is not used (it is imported after var_log); upgrade if hosts without access logs need it.
+ */
+async function hostOffset(c: DuckDBConnection, hostId: string): Promise<string | null> {
+  const cat = await catalogDb();
+  const [h] = await rows<{ timezone: string | null }>(cat, `SELECT timezone FROM hosts WHERE id = $1`, [hostId]);
+  if (h?.timezone) return h.timezone;
+  const [r] = (await c.runAndReadAll(
+    String.raw`SELECT regexp_extract(message, '^\S+ \S+ \S+ \[[^\]]* ([+-]\d{4})\]', 1) AS o, count(*) AS n FROM events
+     WHERE host_id = $1 AND "event.dataset" LIKE '%.access' GROUP BY 1 HAVING o <> '' ORDER BY n DESC LIMIT 1`, [hostId])).getRowObjectsJson() as { o: string }[];
+  if (!r) return null;
+  const tz = `${r.o.slice(0, 3)}:${r.o.slice(3)}`;
+  await rows(cat, `UPDATE hosts SET timezone = $1 WHERE id = $2`, [tz, hostId]);
+  return tz;
+}
+
 async function importAcquisition(incidentId: string, a: Artifact, log: (s: string) => void) {
   const cat = await catalogDb();
   const hostId = hid(incidentId, a.host);
@@ -138,9 +157,12 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
       SELECT id, host_id, acquisition_id, path, stored_path, type, CAST(size AS BIGINT), mode, owner, "group", link_target, CAST(mtime AS TIMESTAMPTZ), sha256,
              CAST(atime AS TIMESTAMPTZ), CAST(ctime AS TIMESTAMPTZ) FROM stage_files`);
 
-    const logFiles = new Map(files.filter((f) => f.type === "f" && f.stored_path && isAccessLogPath(f.path)).map((f) => [f.path, f]));
+    const logFiles = new Map(files.filter((f) => f.type === "f" && f.stored_path && (isAccessLogPath(f.path) || isErrorLogPath(f.path))).map((f) => [f.path, f]));
     const { keep, skipped } = dedupeRotations([...logFiles.keys()]);
     for (const p of skipped) log(`skip ${a.host}:${p} (plain rotation of the same log exists)`);
+    // access logs first: their UTC offset is what the error logs (which have none) are read with
+    keep.sort((x, y) => Number(!isAccessLogPath(x)) - Number(!isAccessLogPath(y)));
+    let offset: string | undefined;
     for (const p of keep) {
       const f = logFiles.get(p)!;
       // same bytes already ingested for this host (another acquisition, e.g. /etc/httpd/logs vs /var/log/httpd)
@@ -152,8 +174,16 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
         log(`skip ${a.host}:${p} (same content as ${dup})`);
         continue;
       }
-      const n = await ingestAccessLog(c, { hostId, acquisitionId: acqId, fileId: fileId(p), path: p, storedPath: f.stored_path! });
-      log(`${a.host}:${p} ${n} lines`);
+      const ref = { hostId, acquisitionId: acqId, fileId: fileId(p), path: p, storedPath: f.stored_path! };
+      if (isAccessLogPath(p)) {
+        log(`${a.host}:${p} ${await ingestAccessLog(c, ref)} lines`);
+        continue;
+      }
+      if (offset === undefined) {
+        offset = (await hostOffset(c, hostId)) ?? "+00:00";
+        log(`${a.host}: error log times read as UTC${offset}${offset === "+00:00" ? " (no UTC offset known for this host)" : ""}`);
+      }
+      log(`${a.host}:${p} ${await ingestErrorLog(c, ref, offset)} lines`);
     }
     await c.run("COMMIT");
   } catch (e) {

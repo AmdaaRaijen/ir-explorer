@@ -8,6 +8,7 @@ export const FIELDS: Record<string, FieldType> = {
   "http.version": "text", "http.response.status_code": "int", "http.response.body.bytes": "bigint",
   "http.request.referrer": "text", "user_agent.original": "text", "user.name": "text",
   "ir.vhost_id": "text", "ir.code.file_id": "text", "ir.code.line": "int", "ir.code.symbol": "text", "ir.code.method": "text",
+  "log.level": "text", "process.pid": "int", "log.origin.file.name": "text", "log.origin.file.line": "int",
 };
 
 export const ALIASES: Record<string, string> = {

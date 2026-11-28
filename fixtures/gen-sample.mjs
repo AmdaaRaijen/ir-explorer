@@ -53,7 +53,16 @@ const rotated = lines(10, 3, false);
 put(log + "shop_access.log-20251231", rotated);
 put(log + "shop_access.log-20251231.gz", gzipSync(rotated)); // same rotation twice: must be ingested once
 put(log + "shop_access.log-20251230.gz", gzipSync(lines(6, 1, false)));
-put(log + "error_log", "[Thu Jan 01 07:00:00.000000 2026] [core:notice] not an access log\n");
+// Apache 2.4 error log, local time (no offset; the access logs say +0700): PHP messages link to code, the stack trace lines stay unparsed.
+// Its own artifact folder (a later collection), so tests about the 75 access lines can exclude it.
+put("WEB01_20260101T000300Z_httpd_errors/var_log/var/log/httpd/error_log", [
+  "[Thu Jan 01 07:00:00.000000 2026] [core:notice] [pid 900] AH00094: Command line: '/usr/sbin/httpd -D FOREGROUND'",
+  "[Thu Jan 01 07:30:05.123456 2026] [php7:warn] [pid 901] [client 192.0.2.66:51234] PHP Warning:  include(/tmp/.x): failed to open stream: No such file or directory in /var/www/html/shop/uploads/x.php on line 1, referer: http://shop.example.test/",
+  "[Thu Jan 01 07:31:00.000000 2026] [php7:error] [pid 902] [client 192.0.2.66:51240] PHP Fatal error:  Uncaught Error: Call to undefined function x() in /var/www/html/shop/uploads/gone.php:7",
+  "Stack trace:",
+  "#0 {main}",
+  "  thrown in /var/www/html/shop/uploads/gone.php on line 7",
+].join("\n") + "\n");
 
 const www = "WEB01_20260101T000100Z_var_www/";
 const shop = www + "var_www/var/www/html/shop/";

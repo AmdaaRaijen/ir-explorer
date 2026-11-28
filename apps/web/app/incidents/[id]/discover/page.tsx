@@ -228,7 +228,7 @@ function Discover() {
                   <button className="th-sort" onClick={() => setParams({ sort: asc ? "" : "asc" })} title={asc ? "Oldest first (click for newest first)" : "Newest first (click for oldest first)"}>
                     Time ({tzName(tz)}) {asc ? "↑" : "↓"}
                   </button>
-                </th><th>source.ip</th><th>method</th><th className="right">status</th><th className="right">bytes</th><th>code</th><th>url.decoded</th>
+                </th><th>source.ip</th><th>method</th><th className="right">status</th><th className="right">bytes</th><th>code</th><th>url.decoded / message</th>
               </tr>
             </thead>
             <tbody>
@@ -248,8 +248,9 @@ function Discover() {
                       <td className={`right ${statusClass(r["http.response.status_code"])}`}>{r["http.response.status_code"]}</td>
                       <td className="right">{typeof bytes === "number" ? bytes.toLocaleString("en-US") : ""}</td>
                       <td><CodeLink row={r} incident={id} /></td>
-                      <td title={typeof url === "string" ? url : undefined}>
-                        {typeof url === "string" ? url : <span className="noreq">{unparsed ? "(unparsed line)" : "(no request)"}</span>}
+                      <td title={typeof url === "string" ? url : String(r.message ?? "")}>
+                        {/* not a request (error logs, unparsed lines): the raw line is the useful part */}
+                        {typeof url === "string" ? url : <><span className="noreq">{unparsed ? "(unparsed) " : `[${r["log.level"] ?? r["event.dataset"]}] `}</span>{String(r.message ?? "")}</>}
                       </td>
                     </tr>
                     {open === rid && <tr><td colSpan={7} style={{ padding: 0 }}><EventDetail incident={id} id={rid} tz={tz} /></td></tr>}

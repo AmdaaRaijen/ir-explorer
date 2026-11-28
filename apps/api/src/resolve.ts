@@ -53,9 +53,51 @@ export function applyRoutes(routes: [string, string][], uri: string): string | n
   return null;
 }
 
+export interface LaravelRoute { verbs: string[]; uri: string; line: number; ctl: string | null; action: string | null }
+
+/**
+ * Laravel `Route::verb('uri', handler)` / `Route::match([...], 'uri', handler)`, one per line, in file order. Handler: `[C::class, 'm']`, `'C@m'`,
+ * invokable `C::class` (action __invoke), or a closure (ctl null). verbs [] = any.
+ * shortcut: group prefixes, resource routes and multi-line registrations are not followed; upgrade when real apps need them.
+ */
+export function parseLaravelRoutes(php: string, prefix = ""): LaravelRoute[] {
+  const out: LaravelRoute[] = [];
+  php.split(/\r?\n/).forEach((l, i) => {
+    const m = /Route::(get|post|put|patch|delete|options|any)\(\s*(['"])(.*?)\2\s*,(.*)$/i.exec(l)
+      ?? /Route::match\(\s*\[([^\]]*)\]\s*,\s*(['"])(.*?)\2\s*,(.*)$/i.exec(l);
+    if (!m) return;
+    const v = m[1].toLowerCase();
+    const verbs = v === "any" ? [] : v === "get" ? ["GET", "HEAD"] : /^\w+$/.test(v) ? [v.toUpperCase()] : [...v.matchAll(/['"](\w+)['"]/g)].map((x) => x[1].toUpperCase());
+    const rest = m[4];
+    const h = /\[\s*\\?([\w\\]+)::class\s*,\s*['"](\w+)['"]/.exec(rest) ?? /^\s*['"]\\?([\w\\]+)@(\w+)['"]/.exec(rest);
+    const inv = !h && /^\s*\\?([\w\\]+)::class/.exec(rest);
+    const uri = [prefix, m[3]].map((s) => s.replace(/^\/+|\/+$/g, "")).filter(Boolean).join("/");
+    out.push({ verbs, uri, line: i + 1, ctl: h ? h[1] : inv ? inv[1] : null, action: h ? h[2] : inv ? "__invoke" : null });
+  });
+  return out;
+}
+
+/** first route (file order) whose verb and pattern match; `{x}` = one segment, `{x?}` = optional segment */
+export function matchLaravel<T extends LaravelRoute>(routes: T[], method: string, uri: string): T | null {
+  if (uri.length > 256) return null;
+  const req = "/" + uri.replace(/^\/+|\/+$/g, "");
+  for (const r of routes) {
+    if (method && r.verbs.length && !r.verbs.includes(method.toUpperCase())) continue;
+    const rx = r.uri.split("/").filter(Boolean).map((seg) =>
+      /^\{\w+\?\}$/.test(seg) ? "(?:/[^/]+)?" : "/" + seg.split(/(\{\w+\??\})/).map((p) => (/^\{\w+\??\}$/.test(p) ? "[^/]+" : p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))).join(""));
+    if (new RegExp(`^${rx.join("")}/?$`).test(req)) return r;
+  }
+  return null;
+}
+
+interface Hit { ref: FileRef; line: number; symbol: string }
+interface WpHooks { ajax: Map<string, Hit>; rest: { rx: RegExp; hit: Hit }[] }
+
 export class Resolver {
   private lines = new Map<string, string[] | null>();
   private routes = new Map<string, [string, string][]>();
+  private laravelRoutes = new Map<string, (LaravelRoute & { ref: FileRef; uses: Map<string, string> })[]>();
+  private wp = new Map<string, WpHooks>();
   constructor(private env: ResolveEnv) {}
 
   private f(p: string, type?: string) {
@@ -113,8 +155,102 @@ export class Resolver {
     return { fileId: this.f(p)!.id, line: 1, symbol: posix.basename(p), method: "exact" };
   }
 
-  /** null = nothing to say about this request */
-  async resolve(vhost: Vhost, rawPath: string): Promise<Resolved | null> {
+  private guess(p: string): Resolved {
+    return { fileId: this.f(p)!.id, line: 1, symbol: posix.basename(p), method: "guess" };
+  }
+
+  private hit(h: Hit): Resolved {
+    return { fileId: h.ref.id, line: h.line, symbol: h.symbol, method: "route" };
+  }
+
+  /** the line of `function name(` in the file, else the fallback line */
+  private async defLine(ref: FileRef, name: string | null, fallback: number) {
+    return (name && (await this.methodLine(ref, name))) || fallback;
+  }
+
+  /** Laravel app root for a docroot: `<root>/public` (the usual) or the root itself */
+  private laravelRoot(base: string) {
+    return [posix.dirname(base), base].find((r) => this.f(`${r}/artisan`, "f") && this.f(`${r}/routes`, "d")) ?? null;
+  }
+
+  private async laravel(root: string, method: string, segs: string[]): Promise<Resolved | null> {
+    if (!this.laravelRoutes.has(root)) {
+      const all: (LaravelRoute & { ref: FileRef; uses: Map<string, string> })[] = [];
+      for (const [file, prefix] of [["web.php", ""], ["api.php", "api"]]) {
+        const ref = this.f(`${root}/routes/${file}`, "f");
+        const php = ref && (await this.env.read(ref));
+        if (!php) continue;
+        const uses = new Map([...php.matchAll(/^\s*use\s+\\?([\w\\]+?)(?:\s+as\s+(\w+))?\s*;/gm)].map((m) => [m[2] ?? m[1].split("\\").pop()!, m[1]]));
+        for (const r of parseLaravelRoutes(php, prefix)) all.push({ ...r, ref: ref!, uses });
+      }
+      this.laravelRoutes.set(root, all);
+    }
+    const r = matchLaravel(this.laravelRoutes.get(root)!, method, segs.join("/"));
+    if (!r) return null;
+    if (!r.ctl) return { fileId: r.ref.id, line: r.line, symbol: "closure", method: "route" };
+    // FQCN, else a `use` import, else relative to the default controller namespace (also what 'Admin\C@m' strings mean)
+    const full = r.ctl.startsWith("App\\") ? r.ctl : r.uses.get(r.ctl) ?? `App\\Http\\Controllers\\${r.ctl}`;
+    const p = `${root}/app/${full.replace(/^App\\/, "").replace(/\\/g, "/")}.php`;
+    const symbol = `${full.split("\\").pop()}::${r.action}`;
+    const ref = this.f(p, "f");
+    // controller not acquired: the route line is still the best evidence
+    return ref ? { fileId: ref.id, line: await this.methodLine(ref, r.action!), symbol, method: "route" } : { fileId: r.ref.id, line: r.line, symbol, method: "route" };
+  }
+
+  /**
+   * wp_ajax_* and register_rest_route registrations under wp-content, scanned once per WordPress root.
+   * shortcut: a namespace or route held in a variable ($this->namespace, i.e. most of core's /wp/v2) is not matched; those requests fall back to guess index.php.
+   */
+  private async wpHooks(root: string): Promise<WpHooks> {
+    let h = this.wp.get(root);
+    if (h) return h;
+    h = { ajax: new Map(), rest: [] };
+    this.wp.set(root, h);
+    for (const [p, ref] of this.env.index) {
+      if (!p.startsWith(`${root}/wp-content/`) || !/\.php$/i.test(p) || ref.type !== "f" || !ref.storedPath) continue;
+      const php = await this.env.read(ref);
+      if (!php || (!php.includes("wp_ajax_") && !php.includes("register_rest_route"))) continue;
+      const ls = php.split(/\r?\n/);
+      for (let i = 0; i < ls.length; i++) {
+        const cb = (s: string) => /(?:\$this|__CLASS__|['"][\w\\]+['"])\s*,\s*['"](\w+)['"]/.exec(s)?.[1] ?? /^\s*['"](\w+)['"]/.exec(s)?.[1] ?? null;
+        const a = /add_action\s*\(\s*['"]wp_ajax_(?:nopriv_)?([\w-]+)['"]\s*,(.*)$/.exec(ls[i]);
+        if (a && !h.ajax.has(a[1])) {
+          const name = cb(a[2]);
+          h.ajax.set(a[1], { ref, line: await this.defLine(ref, name, i + 1), symbol: name ?? `wp_ajax_${a[1]}` });
+        }
+        const r = /register_rest_route\s*\(\s*['"]([^'"]{1,100})['"]\s*,\s*['"]([^'"]{1,200})['"]/.exec(ls[i]);
+        if (r) {
+          const ns = r[1].replace(/^\/+|\/+$/g, "");
+          const route = "/" + r[2].replace(/^\/+/, "");
+          const c = /['"]callback['"]\s*=>(.*)$/.exec(ls.slice(i, i + 12).join(" "));
+          const name = c ? cb(c[1].replace(/^\s*(?:array\(|\[)\s*/, "")) : null;
+          let rx: RegExp;
+          try { rx = new RegExp(`^/${ns}${route.replace(/\(\?P</g, "(?<")}/?$`); } catch { continue; }
+          h.rest.push({ rx, hit: { ref, line: await this.defLine(ref, name, i + 1), symbol: name ?? `${ns}${route}` } });
+        }
+      }
+    }
+    return h;
+  }
+
+  /** admin-ajax.php?action=X -> its wp_ajax_X callback; /wp-json/<route> or ?rest_route=<route> -> register_rest_route */
+  private async wordpress(root: string, segs: string[], key: string): Promise<Resolved | null> {
+    const p = segs.join("/");
+    if (p === "wp-admin/admin-ajax.php" && key) {
+      const h = (await this.wpHooks(root)).ajax.get(percentDecode(key));
+      return h ? this.hit(h) : null;
+    }
+    const route = segs[0] === "wp-json" ? "/" + segs.slice(1).join("/") : key && (p === "" || p === "index.php") ? "/" + percentDecode(key).replace(/^\/+/, "") : null;
+    if (!route || route.length > 256) return null;
+    const h = (await this.wpHooks(root)).rest.find((x) => x.rx.test(route));
+    return h ? this.hit(h.hit) : null;
+  }
+
+  /**
+   * null = nothing to say about this request. `method` is the HTTP method (Laravel routes by verb); `key` is the WordPress dispatch
+   * key from the query string: `action` for admin-ajax.php, else `rest_route` (see ROUTE_KEY).
+   */
+  async resolve(vhost: Vhost, rawPath: string, req: { method?: string; key?: string } = {}): Promise<Resolved | null> {
     const n = normalizeUrlPath(rawPath);
     if (!n || !vhost.documentRoot) return null;
     let base = vhost.documentRoot;
@@ -124,10 +260,20 @@ export class Resolver {
       if (au.length && au.every((s, i) => segs[i] === s)) { base = a.path.replace(/\/$/, ""); segs = segs.slice(au.length); break; }
     }
     const at = (parts: string[]) => (parts.length ? `${base}/${parts.join("/")}` : base);
+    // shortcut: WordPress and Laravel are only recognised at the docroot (Laravel: its parent), not in a subdirectory or behind an Alias
+    const wp = this.f(`${base}/wp-includes/version.php`, "f") ? base : null;
+    const lv = this.laravelRoot(base);
+    const front = (wp || lv) && this.f(`${base}/index.php`, "f") ? `${base}/index.php` : null;
 
+    if (wp) {
+      const r = await this.wordpress(wp, segs, req.key ?? "");
+      if (r) return r;
+    }
     const direct = this.f(at(segs));
     if (direct?.type === "f") return this.exact(at(segs));
-    if (direct?.type === "d" || n.dir || !segs.length) {
+    // a trailing slash on a path that does not exist is a directory hint only without a front controller (WordPress /2025/12/post/)
+    if (direct?.type === "d" || (n.dir && !front) || !segs.length) {
+      if (lv && !segs.length) { const r = await this.laravel(lv, req.method ?? "", []); if (r) return r; }
       for (const name of vhost.directoryIndex) if (this.f(at([...segs, name]), "f")) return this.exact(at([...segs, name]));
       return null;
     }
@@ -138,18 +284,28 @@ export class Resolver {
       const script = at(segs.slice(0, i + 1));
       if (this.f(script, "f")) {
         const root = posix.dirname(script);
+        if (lv && script === front) return (await this.laravel(lv, req.method ?? "", segs.slice(i + 1))) ?? this.guess(script);
         if (!this.f(`${root}/system/core/CodeIgniter.php`, "f")) return this.exact(script); // some other script handling PATH_INFO
-        return (await this.route(root, segs.slice(i + 1))) ?? { fileId: this.f(script)!.id, line: 1, symbol: posix.basename(script), method: "guess" };
+        return (await this.route(root, segs.slice(i + 1))) ?? this.guess(script);
       }
     }
 
+    if (lv) {
+      const r = await this.laravel(lv, req.method ?? "", segs);
+      if (r) return r;
+    }
     const last = segs[segs.length - 1];
     if (/\.[A-Za-z0-9]{1,8}$/.test(last)) return { fileId: null, line: null, symbol: last, method: "missing" }; // only counts for 2xx, see the join
-    // shortcut: extension-less paths in a docroot with a CI3 index.php are routed as if .htaccess rewrote them to index.php; Laravel/WordPress and `?c=x&m=y` style URLs are not handled
+    // shortcut: extension-less paths in a docroot with a CI3 index.php are routed as if .htaccess rewrote them to index.php; `?c=x&m=y` style CI URLs are not handled
     if (this.f(`${base}/system/core/CodeIgniter.php`, "f") && this.f(`${base}/index.php`, "f")) return this.route(base, segs);
-    return null;
+    // WordPress pretty permalinks and unmatched Laravel paths go through the front controller
+    return front ? this.guess(front) : null;
   }
 }
+
+/** WordPress dispatch key, part of the unique request: `action` for admin-ajax.php, else `rest_route`; '' when absent (raw, still URL-encoded) */
+export const ROUTE_KEY = `COALESCE(CASE WHEN ends_with(lower("url.path"), '/admin-ajax.php') THEN regexp_extract("url.query", '(?:^|&)action=([^&]*)', 1)
+  ELSE regexp_extract("url.query", '(?:^|&)rest_route=([^&]*)', 1) END, '')`;
 
 /** run the vhost parser and the resolver for every host of an incident; progress goes to `log` */
 export async function resolveIncident(incidentId: string, log: (s: string) => void) {
@@ -200,18 +356,18 @@ async function resolveHost(inc: Awaited<ReturnType<typeof incidentDb>>, h: { id:
     a1.closeSync();
     await c.run(`UPDATE events SET "ir.vhost_id" = m.vhost_id FROM stage_lv m WHERE events.file_id = m.file_id`);
 
-    // one resolution per unique (vhost, method, url.path)
+    // one resolution per unique (vhost, method, url.path, WordPress dispatch key)
     const uniq = (await c.runAndReadAll(
-      `SELECT COALESCE("ir.vhost_id", '') AS v, COALESCE("http.request.method", '') AS m, "url.path" AS p FROM events WHERE host_id = $1 AND "url.path" IS NOT NULL GROUP BY ALL`,
-      [h.id])).getRowObjectsJson() as { v: string; m: string; p: string }[];
+      `SELECT COALESCE("ir.vhost_id", '') AS v, COALESCE("http.request.method", '') AS m, "url.path" AS p, ${ROUTE_KEY} AS k FROM events WHERE host_id = $1 AND "url.path" IS NOT NULL GROUP BY ALL`,
+      [h.id])).getRowObjectsJson() as { v: string; m: string; p: string; k: string }[];
     const resolver = new Resolver({ index, read });
-    await c.run(`CREATE OR REPLACE TEMP TABLE stage_res(v VARCHAR, m VARCHAR, p VARCHAR, file_id VARCHAR, line INTEGER, symbol VARCHAR, method VARCHAR)`);
+    await c.run(`CREATE OR REPLACE TEMP TABLE stage_res(v VARCHAR, m VARCHAR, p VARCHAR, k VARCHAR, file_id VARCHAR, line INTEGER, symbol VARCHAR, method VARCHAR)`);
     const a2 = await c.createAppender("stage_res");
     for (const u of uniq) {
       const vh = vhostById.get(u.v);
-      const r = vh ? await resolver.resolve(vh, u.p) : null;
+      const r = vh ? await resolver.resolve(vh, u.p, { method: u.m, key: u.k }) : null;
       if (!r) continue;
-      a2.appendVarchar(u.v); a2.appendVarchar(u.m); a2.appendVarchar(u.p);
+      a2.appendVarchar(u.v); a2.appendVarchar(u.m); a2.appendVarchar(u.p); a2.appendVarchar(u.k);
       r.fileId === null ? a2.appendNull() : a2.appendVarchar(r.fileId);
       r.line === null ? a2.appendNull() : a2.appendInteger(r.line);
       r.symbol === null ? a2.appendNull() : a2.appendVarchar(r.symbol);
@@ -223,8 +379,16 @@ async function resolveHost(inc: Awaited<ReturnType<typeof incidentDb>>, h: { id:
     await c.run(
       `UPDATE events SET "ir.code.file_id" = r.file_id, "ir.code.line" = r.line, "ir.code.symbol" = r.symbol, "ir.code.method" = r.method
        FROM stage_res r
-       WHERE events.host_id = $1 AND COALESCE(events."ir.vhost_id", '') = r.v AND COALESCE(events."http.request.method", '') = r.m AND events."url.path" = r.p
+       WHERE events.host_id = $1 AND COALESCE(events."ir.vhost_id", '') = r.v AND COALESCE(events."http.request.method", '') = r.m AND events."url.path" = r.p AND ${ROUTE_KEY} = r.k
          AND (r.method <> 'missing' OR events."http.response.status_code" BETWEEN 200 AND 299)`, [h.id]);
+    // error logs name the code themselves ("in /var/www/x.php on line 12"): exact when the file is in an acquisition, else missing
+    await c.run(
+      `UPDATE events SET "ir.code.file_id" = f.id, "ir.code.line" = events."log.origin.file.line", "ir.code.symbol" = regexp_extract(f.path, '[^/]+$'), "ir.code.method" = 'exact'
+       FROM (SELECT id, path FROM files WHERE host_id = $1 AND type = 'f' QUALIFY row_number() OVER (PARTITION BY path ORDER BY (stored_path IS NOT NULL) DESC, acquisition_id) = 1) f
+       WHERE events.host_id = $1 AND events."log.origin.file.name" = f.path`, [h.id]);
+    await c.run(
+      `UPDATE events SET "ir.code.symbol" = regexp_extract("log.origin.file.name", '[^/]+$'), "ir.code.method" = 'missing'
+       WHERE host_id = $1 AND "log.origin.file.name" IS NOT NULL AND "ir.code.method" IS NULL`, [h.id]);
     const by = Object.fromEntries(((await c.runAndReadAll(`SELECT COALESCE("ir.code.method", 'none') AS k, count(*) AS n FROM events WHERE host_id = $1 GROUP BY 1`, [h.id])).getRowObjectsJson() as any[]).map((r) => [r.k, Number(r.n)]));
     await c.run("COMMIT");
     log(`resolver ${h.hostname}: ${vhosts.length} vhosts, ${uniq.length} unique requests, exact ${by.exact ?? 0}, route ${by.route ?? 0}, guess ${by.guess ?? 0}, missing ${by.missing ?? 0}, unresolved ${by.none ?? 0} events, ${Math.round(performance.now() - t0)} ms`);

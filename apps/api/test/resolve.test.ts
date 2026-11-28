@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { incidentDb, rows } from "../src/db.js";
 import { idle } from "../src/import.js";
-import { Resolver, applyRoutes, normalizeUrlPath, parseRoutes, type FileRef } from "../src/resolve.js";
+import { DuckDBInstance } from "@duckdb/node-api";
+import { ROUTE_KEY, Resolver, applyRoutes, normalizeUrlPath, parseRoutes, type FileRef } from "../src/resolve.js";
 import { buildApp } from "../src/server.js";
 import type { Vhost } from "../src/vhost.js";
 import { FIXTURE, useTmp } from "./helpers.js";
@@ -152,6 +153,74 @@ describe("Resolver", () => {
     expect(await r.resolve(vhost({ aliases: [{ url: "/static", path: "/var/www/static" }] }), "/static/app.js")).toMatchObject({ fileId: id("/var/www/static/app.js"), method: "exact" });
   });
 
+  it("Laravel: routes/web.php + api.php by verb and pattern, controller via use/FQCN/C@m, closure -> route line, else guess public/index.php", async () => {
+    const L = "/var/www/app";
+    const WEB = [
+      "<?php", "use App\\Http\\Controllers\\UserController;", "use Illuminate\\Support\\Facades\\Route;",
+      "Route::get('/', function () { return view('welcome'); });",
+      "Route::get('/users/{id}', [UserController::class, 'show'])->name('u');",
+      "Route::post('/users/{id?}', 'Admin\\UserController@store');",
+      "Route::match(['get', 'post'], '/upload', \\App\\Http\\Controllers\\UploadController::class);",
+      "Route::get('/report/{y}', [ReportController::class, 'year']);",
+    ].join("\n");
+    const USER = "<?php\nclass UserController\n{\n    public function show($id) {}\n}";
+    const { r, id } = env([
+      [L, "d"], [`${L}/artisan`, "f", "#!/usr/bin/env php"], [`${L}/routes`, "d"], [`${L}/public`, "d"], [`${L}/public/index.php`, "f", "<?php"],
+      [`${L}/public/css/app.css`, "f", ""],
+      [`${L}/routes/web.php`, "f", WEB], [`${L}/routes/api.php`, "f", "<?php\nRoute::get('/ping', [PingController::class, 'ping']);"],
+      [`${L}/app/Http/Controllers/UserController.php`, "f", USER],
+      [`${L}/app/Http/Controllers/Admin/UserController.php`, "f", "<?php\nclass UserController {\n  function store() {}\n}"],
+      [`${L}/app/Http/Controllers/UploadController.php`, "f", "<?php\nclass UploadController {\n  public function __invoke() {}\n}"],
+    ]);
+    const vh = vhost({ documentRoot: `${L}/public` });
+    expect(await r.resolve(vh, "/users/7", { method: "GET" })).toEqual({ fileId: id(`${L}/app/Http/Controllers/UserController.php`), line: 4, symbol: "UserController::show", method: "route" });
+    expect(await r.resolve(vh, "/users/7", { method: "POST" })).toMatchObject({ fileId: id(`${L}/app/Http/Controllers/Admin/UserController.php`), line: 3, symbol: "UserController::store" });
+    expect(await r.resolve(vh, "/users", { method: "POST" })).toMatchObject({ symbol: "UserController::store" }); // optional parameter
+    expect(await r.resolve(vh, "/upload", { method: "POST" })).toMatchObject({ symbol: "UploadController::__invoke", line: 3 });
+    expect(await r.resolve(vh, "/", { method: "GET" })).toEqual({ fileId: id(`${L}/routes/web.php`), line: 4, symbol: "closure", method: "route" });
+    expect(await r.resolve(vh, "/api/ping", { method: "GET" })).toMatchObject({ fileId: id(`${L}/routes/api.php`), line: 2, symbol: "PingController::ping" }); // controller not acquired: route line
+    expect(await r.resolve(vh, "/report/2025", { method: "GET" })).toMatchObject({ fileId: id(`${L}/routes/web.php`), line: 8, symbol: "ReportController::year" });
+    expect(await r.resolve(vh, "/users/7", { method: "DELETE" })).toMatchObject({ fileId: id(`${L}/public/index.php`), method: "guess" }); // no route for the verb
+    expect(await r.resolve(vh, "/index.php/users/7", { method: "GET" })).toMatchObject({ symbol: "UserController::show" });
+    expect(await r.resolve(vh, "/css/app.css")).toMatchObject({ method: "exact" });
+    expect(await r.resolve(vh, "/x.php")).toMatchObject({ method: "missing" });
+  });
+
+  it("WordPress: admin-ajax action -> wp_ajax_ callback, wp-json / rest_route -> register_rest_route, else guess index.php", async () => {
+    const W = "/var/www/blog";
+    const PLUGIN = [
+      "<?php",
+      "add_action( 'wp_ajax_nopriv_upload_file', 'myplug_upload' );",
+      "add_action('wp_ajax_save', array($this, 'save_it'));",
+      "function myplug_upload() {",
+      "  move_uploaded_file($_FILES['f']['tmp_name'], $_POST['p']);",
+      "}",
+      "class P { public function save_it() {} }",
+      "add_action('rest_api_init', function () {",
+      "  register_rest_route( 'myplug/v1', '/item/(?P<id>\\d+)', array(",
+      "    'methods'  => 'GET',",
+      "    'callback' => array( $this, 'get_item' ),",
+      "  ) );",
+      "});",
+      "function get_item() {}",
+    ].join("\n");
+    const { r, id } = env([
+      [W, "d"], [`${W}/index.php`, "f", "<?php"], [`${W}/wp-includes/version.php`, "f", "<?php"],
+      [`${W}/wp-admin/admin-ajax.php`, "f", "<?php"], [`${W}/wp-content/plugins/myplug/myplug.php`, "f", PLUGIN],
+      [`${W}/wp-content/plugins/other/readme.txt`, "f", "wp_ajax_fake"],
+    ]);
+    const vh = vhost({ documentRoot: W });
+    const P = id(`${W}/wp-content/plugins/myplug/myplug.php`);
+    expect(await r.resolve(vh, "/wp-admin/admin-ajax.php", { key: "upload_file" })).toEqual({ fileId: P, line: 4, symbol: "myplug_upload", method: "route" });
+    expect(await r.resolve(vh, "/wp-admin/admin-ajax.php", { key: "save" })).toMatchObject({ fileId: P, line: 7, symbol: "save_it" });
+    expect(await r.resolve(vh, "/wp-admin/admin-ajax.php", { key: "nosuch" })).toMatchObject({ method: "exact", symbol: "admin-ajax.php" });
+    expect(await r.resolve(vh, "/wp-admin/admin-ajax.php")).toMatchObject({ method: "exact" }); // action in the POST body: not logged
+    expect(await r.resolve(vh, "/wp-json/myplug/v1/item/5")).toMatchObject({ fileId: P, line: 14, symbol: "get_item", method: "route" });
+    expect(await r.resolve(vh, "/", { key: "%2Fmyplug%2Fv1%2Fitem%2F5" })).toMatchObject({ symbol: "get_item" });
+    expect(await r.resolve(vh, "/wp-json/wp/v2/users")).toMatchObject({ fileId: id(`${W}/index.php`), method: "guess" });
+    expect(await r.resolve(vh, "/2025/12/hello-world/")).toMatchObject({ method: "guess", symbol: "index.php" });
+  });
+
   it("reads each controller once however many requests hit it", async () => {
     const { r, reads } = env([...CI, [`${R}/modules/settings/controllers/Settings.php`, "f", SETTINGS]]);
     for (let i = 0; i < 200; i++) await r.resolve(vhost(), `/index.php/settings/get_list/${i}`);
@@ -179,7 +248,8 @@ describe("resolver on the imported fixture", () => {
     };
     expect(await one(`path:/index.php/settings/get_list`)).toMatchObject({ "ir.code.method": "route", "ir.code.symbol": "Settings::get_list", "ir.code.line": 16, "ir.code.path": SET });
     expect(await one(`path:/index.php/my/settings`)).toMatchObject({ "ir.code.method": "route", "ir.code.symbol": "Settings::get_list", "ir.code.line": 16, "ir.code.path": SET });
-    expect(await one(`path:/uploads/x.php`)).toMatchObject({ "ir.code.method": "exact", "ir.code.symbol": "x.php", "ir.code.line": 1, "ir.code.path": "/var/www/html/shop/uploads/x.php" });
+    expect(await one(`path:/uploads/x.php`)).toMatchObject({ "ir.code.method": "exact", "ir.code.symbol": "x.php", "ir.code.line": 1, "ir.code.path": "/var/www/html/shop/uploads/x.php",
+      "ir.code.mtime": expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z$/) }); // for the "changed after the request" warning
     expect(await one(`path:/index.php/orders/show/12`)).toMatchObject({
       "ir.code.method": "route", "ir.code.symbol": "Orders::show", "ir.code.line": null, "ir.code.path": "/var/www/html/shop/modules/orders/controllers/Orders.php",
     });
@@ -197,6 +267,14 @@ describe("resolver on the imported fixture", () => {
     expect((await search(`path:/login.php`)).every((e) => e["ir.code.method"] === "exact")).toBe(true);
     expect((await search(`path:/search.php AND status:200`)).every((e) => e["ir.code.method"] === "missing")).toBe(true);
     expect((await search(`path:/missing.php`)).every((e) => e["ir.code.method"] === null)).toBe(true);
+
+    // error_log: PHP "in <file> on line N" -> exact when acquired, missing when not; local time read with the host offset learnt from the access logs
+    expect(await one(`event.dataset:apache.error AND log.level:warn`)).toMatchObject({
+      "ir.code.method": "exact", "ir.code.path": "/var/www/html/shop/uploads/x.php", "ir.code.line": 1, "source.ip": "192.0.2.66", "@timestamp": "2026-01-01T00:30:05.123456Z",
+    });
+    expect(await one(`event.dataset:apache.error AND log.level:error`)).toMatchObject({ "ir.code.method": "missing", "ir.code.symbol": "gone.php", "ir.code.file_id": null });
+    expect(await search(`event.dataset:apache.error.unparsed`)).toHaveLength(3);
+    expect((await app.inject({ url: "/api/incidents/res" })).json().hosts[0].timezone).toBe("+07:00");
     await app.close();
   });
 
@@ -209,7 +287,7 @@ describe("resolver on the imported fixture", () => {
     expect(shop).toMatchObject({ document_root: "/var/www/html/shop", conf_file: "/etc/httpd/conf.d/ssl.conf", conf_line: 2, hostname: "WEB01", server_aliases: ["www.shop.example.test", "m.shop.example.test"] });
     expect(shop.conf_file_id).toBeTruthy();
     // every ingested access log (plain, rotated plain, rotated gz) belongs to the shop vhost
-    const ev = await search("");
+    const ev = await search("event.dataset:apache.access*"); // error logs are not matched to a vhost
     expect(new Set(ev.map((e) => e["ir.vhost_id"]))).toEqual(new Set([shop.id]));
     await app.close();
   });
@@ -243,7 +321,18 @@ describe("resolver on the imported fixture", () => {
     expect((await search(`code:Settings::get_list`)).length).toBe(2);
     expect((await search(`code.method:missing`)).length).toBeGreaterThan(0);
     expect((await search(`ir.code.method:missing`)).length).toBe((await search(`code.method:missing`)).length);
-    expect((await search(`code:x.php`)).length).toBe(1);
+    expect((await search(`code:x.php`)).length).toBe(2); // the request and the PHP warning it caused in error_log
     await app.close();
+  });
+});
+
+describe("ROUTE_KEY (part of the unique request)", () => {
+  it("action only for admin-ajax.php, rest_route anywhere else, '' when absent", async () => {
+    const c = await (await DuckDBInstance.create(":memory:")).connect();
+    const got = (await c.runAndReadAll(`SELECT ${ROUTE_KEY} AS k FROM (VALUES
+      ('/wp-admin/admin-ajax.php', 'x=1&action=save&y=2'), ('/wp-admin/admin-ajax.php', NULL), ('/other.php', 'action=save'),
+      ('/', 'rest_route=%2Fwp%2Fv2%2Fusers'), ('/index.php', 'foo=1')) t("url.path", "url.query")`)).getRowObjectsJson().map((r) => r.k);
+    expect(got).toEqual(["save", "", "", "%2Fwp%2Fv2%2Fusers", ""]);
+    c.closeSync();
   });
 });
