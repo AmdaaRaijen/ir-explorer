@@ -215,7 +215,8 @@ function Discover() {
         <input className="input mono idx-in" value={indexDraft} onChange={(e) => setIndexDraft(e.target.value)} onBlur={() => commitIndex(indexDraft)}
           list="ir-indices" spellCheck={false} autoComplete="off" placeholder="* (all)" aria-label="Index pattern" title="Index pattern over event.dataset, like a Kibana data view: apache.access*, system.*, a,b" />
         <datalist id="ir-indices">
-          {indexSuggestions(datasets).map((s) => <option key={s} value={s}>{indices.filter((i) => matchIndex(s, i.name)).reduce((n, i) => n + i.count, 0).toLocaleString("en-US")} events</option>)}
+          {/* Chrome shows only the label, not the value: the label carries the pattern too */}
+          {indexSuggestions(datasets).map((s) => <option key={s} value={s}>{`${s}  (${indices.filter((i) => matchIndex(s, i.name)).reduce((n, i) => n + i.count, 0).toLocaleString("en-US")} events)`}</option>)}
         </datalist>
         <input ref={qRef} className="input" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} autoComplete="off"
           placeholder="Search events (KQL)" aria-label="Query" />
