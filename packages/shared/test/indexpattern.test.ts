@@ -1,0 +1,27 @@
+import { describe, expect, it } from "vitest";
+import { defaultCols, indexSuggestions, matchIndex } from "../src/indexpattern";
+
+const DS = ["apache.access", "apache.access.unparsed", "apache.error", "apache.error.unparsed", "auditd.log", "system.auth", "system.syslog"];
+
+describe("index patterns", () => {
+  it("matchIndex: * and empty match all, * is a wildcard, commas are OR, dots are literal", () => {
+    expect(DS.every((d) => matchIndex("", d) && matchIndex("*", d))).toBe(true);
+    expect(DS.filter((d) => matchIndex("apache.access*", d))).toEqual(["apache.access", "apache.access.unparsed"]);
+    expect(DS.filter((d) => matchIndex("system.*,auditd.log", d))).toEqual(["auditd.log", "system.auth", "system.syslog"]);
+    expect(matchIndex("apacheXaccess", "apache.access")).toBe(false);
+    expect(matchIndex("apache.access", "apache.access.unparsed")).toBe(false); // no wildcard, exact
+  });
+
+  it("suggestions: all, each source with several families, each family with its .unparsed", () =>
+    expect(indexSuggestions(DS)).toEqual(["*", "apache.*", "system.*", "apache.access*", "apache.error*", "auditd.log*", "system.auth*", "system.syslog*"]));
+
+  it("default columns follow the family; mixed families get dataset + message", () => {
+    expect(defaultCols("apache.access*", DS)).toContain("url.decoded");
+    expect(defaultCols("apache.error*", DS)).toEqual(["log.level", "source.ip", "ir.code.symbol", "message"]);
+    expect(defaultCols("system.*", DS)).toEqual(defaultCols("system.auth", DS)); // auth + syslog share their columns
+    expect(defaultCols("system.auth", DS)).toContain("event.outcome");
+    expect(defaultCols("auditd.log", DS)[0]).toBe("event.action");
+    expect(defaultCols("*", DS)).toEqual(["event.dataset", "message"]);
+    expect(defaultCols("nothing*", DS)).toEqual(["event.dataset", "message"]);
+  });
+});

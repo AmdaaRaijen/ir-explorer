@@ -27,11 +27,27 @@ const num = (v: string | undefined, def: number, min: number, max: number) => {
   return Math.min(max, Math.max(min, Number(v)));
 };
 
-/** q + from + to + host -> WHERE fragment with ? placeholders */
+/**
+ * Kibana-style index pattern over event.dataset: comma-separated, `*` = any run of characters, "" or "*" = everything.
+ * Returns LIKE patterns (with \ escaping), or null for everything.
+ */
+export function indexPatterns(index: string | undefined): string[] | null {
+  const pats = (index ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (!pats.length || pats.includes("*")) return null;
+  if (pats.length > 10 || pats.some((p) => !/^[a-z0-9*][a-z0-9._*-]{0,99}$/.test(p))) throw new Bad("index must be comma-separated dataset patterns like apache.access*, system.*");
+  return pats.map((p) => p.replace(/[\\%_]/g, (c) => "\\" + c).replace(/\*/g, "%"));
+}
+
+/** q + from + to + host + index -> WHERE fragment with ? placeholders */
 function filter(q: Q) {
   const k = compileKql(q.q ?? "");
   const parts = [k.where];
   const params = [...k.params];
+  const idx = indexPatterns(q.index);
+  if (idx) {
+    parts.push(`(${idx.map(() => `"event.dataset" LIKE ? ESCAPE '\\'`).join(" OR ")})`);
+    params.push(...idx);
+  }
   for (const [key, op] of [["from", ">="], ["to", "<="]] as const) {
     if (q[key] === undefined || q[key] === "") continue;
     const iso = parseIso(q[key]!);
@@ -87,11 +103,22 @@ export function registerDiscover(app: FastifyInstance) {
     const P = "/api/incidents/:id/events";
     const db = (req: Req) => incidentDb(req.params.id);
 
-    s.get(`${P}/fields`, async (): Promise<FieldsResult> => ({
-      fields: COLS.map((name) => ({
-        name, type: FIELDS[name],
-        aliases: Object.entries(ALIASES).filter(([, c]) => c === name).map(([a]) => a),
-      })),
+    // every field, with how many events of the index have a value in it (the sidebar shows only the filled ones, like a Kibana data view)
+    s.get(`${P}/fields`, async (req: Req): Promise<FieldsResult> => {
+      const f = filter({ index: req.query.index });
+      const [c] = await rows(await db(req), `SELECT ${COLS.map((n, i) => `count(${qc(n)}) AS c${i}`).join(", ")} FROM events WHERE ${f.where}`, f.params as any[]);
+      return {
+        fields: COLS.map((name, i) => ({
+          name, type: FIELDS[name], count: Number(c[`c${i}`]),
+          aliases: Object.entries(ALIASES).filter(([, a]) => a === name).map(([a]) => a),
+        })),
+      };
+    });
+
+    // the "indices" to pick from: every event.dataset with its count
+    s.get(`${P}/indices`, async (req: Req) => ({
+      indices: (await rows(await db(req), `SELECT "event.dataset" AS name, count(*) AS count FROM events WHERE "event.dataset" IS NOT NULL GROUP BY 1 ORDER BY 1`))
+        .map((r) => ({ name: r.name as string, count: Number(r.count) })),
     }));
 
     s.get(`${P}/range`, async (req: Req) => {
@@ -103,8 +130,8 @@ export function registerDiscover(app: FastifyInstance) {
     // curl -H 'Content-Type: application/x-ndjson' --data-binary @file <es>/_bulk. A download, not a push: the target and its auth are the analyst's.
     s.get(`${P}/export`, async (req: Req, reply) => {
       const f = filter(req.query);
-      const index = req.query.index ?? `ir-${req.params.id}`;
-      if (!validIndex(index)) throw new Bad("index must match [a-z0-9][a-z0-9._-]{0,99}");
+      const index = req.query.es_index ?? `ir-${req.params.id}`; // the Elasticsearch index; `index` is the dataset pattern, as everywhere
+      if (!validIndex(index)) throw new Bad("es_index must match [a-z0-9][a-z0-9._-]{0,99}");
       const hosts = new Map((await rows<{ id: string; hostname: string }>(await catalogDb(), `SELECT id, hostname FROM hosts WHERE incident_id = $1`, [req.params.id])).map((h) => [h.id, h.hostname]));
       const c = await (await db(req)).connect();
       const res = await c.stream(

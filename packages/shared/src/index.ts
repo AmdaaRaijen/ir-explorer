@@ -17,11 +17,13 @@ export interface IncidentDetail extends Incident { hosts: HostSummary[]; acquisi
 
 export * from "./decode"; // extensionless: Turbopack does not map .js to .ts
 export * from "./acquisition";
+export * from "./indexpattern";
 
 export type FieldType = "text" | "int" | "bigint" | "timestamp";
 export interface EventRow { [field: string]: string | number | null }
 export interface SearchResult { rows: EventRow[]; total: number | null; next: string | null }
 export interface HistogramResult { interval: string | null; intervalMs: number | null; buckets: { t: string; count: number }[]; missing: number }
 export interface TopResult { field: string; total: number; values: { value: string; count: number }[] }
-export interface FieldsResult { fields: { name: string; type: FieldType; aliases: string[] }[] }
+export interface FieldsResult { fields: { name: string; type: FieldType; aliases: string[]; count: number }[] }
+export interface IndicesResult { indices: { name: string; count: number }[] }
 export interface ContextResult { line_no: number; rows: { id: string; line_no: number; message: string; "event.dataset": string }[] }

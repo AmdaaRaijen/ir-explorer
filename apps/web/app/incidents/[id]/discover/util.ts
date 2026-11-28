@@ -31,10 +31,12 @@ export function addTerm(q: string, field: string, value: string, negate: boolean
   return `${/\bor\b/i.test(q) ? `(${q})` : q} AND ${term}`;
 }
 
-export const COMMON_FIELDS = [
-  "source.ip", "http.request.method", "http.response.status_code", "url.path", "url.decoded",
-  "user_agent.original", "http.request.referrer", "event.dataset", "ir.code.symbol", "ir.code.method",
-];
+/** fixed widths for narrow columns; others share the rest */
+export const COL_WIDTH: Record<string, number> = {
+  "source.ip": 140, "http.request.method": 72, "http.response.status_code": 64, "http.response.body.bytes": 84, "ir.code.symbol": 250,
+  "event.dataset": 130, "log.level": 80, "process.name": 110, "process.pid": 70, "event.action": 120, "event.outcome": 80, "user.name": 110,
+  "host.hostname": 120, "ir.code.method": 80, "http.version": 60, "log.origin.file.line": 70,
+};
 /** internal columns: hidden from the sidebar, shown under "Internal" in the expanded row */
 export const isInternal = (name: string) => ["id", "host_id", "acquisition_id", "file_id", "line_no", "ir.vhost_id", "ir.code.file_id", "ir.code.line", "ir.code.path", "ir.code.mtime"].includes(name);
 

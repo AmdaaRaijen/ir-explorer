@@ -1,5 +1,5 @@
 "use client";
-import type { EventRow, FieldsResult, HistogramResult, Host, SearchResult, TopResult } from "@ir/shared";
+import type { EventRow, FieldsResult, HistogramResult, Host, IndicesResult, SearchResult, TopResult } from "@ir/shared";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiDown, Skeleton } from "../../../components/Bits";
@@ -7,11 +7,13 @@ import { api, type ApiError } from "../../../lib/api";
 import CodeLink from "./CodeLink";
 import EventDetail from "./Detail";
 import Histogram from "./Histogram";
-import { COMMON_FIELDS, TZS, addTerm, fmtTime, isInternal, parseLocal, statusClass, tzName } from "./util";
+import { defaultCols, indexSuggestions, matchIndex } from "@ir/shared";
+import { COL_WIDTH, TZS, addTerm, fmtTime, isInternal, parseLocal, statusClass, tzName } from "./util";
 
 const DAY = 86_400_000;
 const PRESETS = [["24h", "Last 24h", 1], ["7d", "Last 7d", 7], ["30d", "Last 30d", 30]] as const;
 const HINT = "status >= 400 AND ip:203.0.113.* AND NOT method:get";
+type Field = FieldsResult["fields"][number];
 
 function Discover() {
   const { id } = useParams<{ id: string }>();
@@ -19,6 +21,8 @@ function Discover() {
   const router = useRouter();
   const pathname = usePathname();
   const q = sp.get("q") ?? "";
+  const index = sp.get("index") ?? ""; // Kibana-style pattern over event.dataset; "" = all
+  const colsParam = sp.get("cols"); // null = the defaults for this index
   const from = sp.get("from") ?? "";
   const to = sp.get("to") ?? "";
   const all = sp.get("all") === "1"; // explicit "All data"; without it an empty range defaults to the last 30 days
@@ -35,12 +39,15 @@ function Discover() {
   }, [sp, router, pathname]);
 
   const [draft, setDraft] = useState(q);
+  const [indexDraft, setIndexDraft] = useState(index);
   const [fromD, setFromD] = useState("");
   const [toD, setToD] = useState("");
   useEffect(() => setDraft(q), [q]);
+  useEffect(() => setIndexDraft(index), [index]);
   useEffect(() => { setFromD(from ? fmtTime(from, tz) : ""); setToD(to ? fmtTime(to, tz) : ""); }, [from, to, tz]);
 
-  const [fields, setFields] = useState<FieldsResult["fields"]>([]);
+  const [fields, setFields] = useState<Field[]>([]);
+  const [indices, setIndices] = useState<IndicesResult["indices"]>([]);
   const [hosts, setHosts] = useState<Host[]>([]);
   const [rows, setRows] = useState<EventRow[]>([]);
   const [total, setTotal] = useState<number | null>(null);
@@ -59,10 +66,10 @@ function Discover() {
   const rowRefs = useRef(new Map<string, HTMLTableRowElement>());
 
   const base = `/api/incidents/${id}/events`;
-  const qs = (extra: Record<string, string> = {}) => new URLSearchParams({ q, from, to, host, ...extra }).toString();
+  const qs = (extra: Record<string, string> = {}) => new URLSearchParams({ q, index, from, to, host, ...extra }).toString();
 
   useEffect(() => {
-    api<FieldsResult>(`${base}/fields`).then((r) => r.ok && setFields(r.data.fields));
+    api<IndicesResult>(`${base}/indices`).then((r) => r.ok && setIndices(r.data.indices));
     api<{ hosts: Host[] }>(`/api/incidents/${id}`).then((r) => r.ok && setHosts(r.data.hosts));
     api<{ max: string | null }>(`${base}/range`).then((r) => {
       const max = r.ok && r.data.max ? Date.parse(r.data.max) : null;
@@ -72,6 +79,11 @@ function Discover() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
+
+  // the fields of the index (with how many events have each), like a Kibana data view
+  useEffect(() => {
+    api<FieldsResult>(`${base}/fields?${new URLSearchParams({ index })}`).then((r) => r.ok && setFields(r.data.fields));
+  }, [base, index]);
 
   useEffect(() => {
     if (!boot) return;
@@ -95,7 +107,7 @@ function Discover() {
     })().catch(() => {});
     return () => ac.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, q, from, to, host, asc, boot, tick]);
+  }, [id, q, index, from, to, host, asc, boot, tick]);
 
   // keyboard: "/" focuses the query bar, Esc collapses the open row and returns focus to it
   useEffect(() => {
@@ -127,6 +139,9 @@ function Discover() {
     if (iso && iso !== cur) setParams({ [key]: iso, all: "" });
     else { setFromD(from ? fmtTime(from, tz) : ""); setToD(to ? fmtTime(to, tz) : ""); }
   };
+  // a new index starts from its own default columns
+  const indexPatch = (v: string): Record<string, string> => { const n = v.trim() === "*" ? "" : v.trim(); return n !== index ? { index: n, cols: "" } : {}; };
+  const commitIndex = (v: string) => { const p = indexPatch(v); if (Object.keys(p).length) setParams(p); };
 
   async function toggleTop(field: string) {
     if (topField === field) { setTopField(null); return; }
@@ -136,45 +151,79 @@ function Discover() {
     setTop(r.ok ? r.data : null);
   }
 
-  const { common, other } = useMemo(() => {
+  const datasets = useMemo(() => indices.map((i) => i.name), [indices]);
+  const matched = indices.filter((i) => matchIndex(index, i.name));
+  // "-" = the user removed every column (an empty param means "defaults")
+  const cols = colsParam ? colsParam.split(",").filter((c) => c && c !== "-") : defaultCols(index, datasets);
+  const setCols = (c: string[]) => setParams({ cols: c.length ? c.join(",") : "-" });
+  const toggleCol = (name: string) => setCols(cols.includes(name) ? cols.filter((c) => c !== name) : [...cols, name]);
+  const typeOf = useMemo(() => new Map(fields.map((f) => [f.name, f.type])), [fields]);
+
+  const { selected, available, empty } = useMemo(() => {
     const f = fieldFilter.trim().toLowerCase();
     const visible = fields.filter((x) => x.name !== "@timestamp" && !isInternal(x.name) && x.name.toLowerCase().includes(f));
     return {
-      common: COMMON_FIELDS.flatMap((n) => visible.filter((x) => x.name === n)),
-      other: visible.filter((x) => !COMMON_FIELDS.includes(x.name)).sort((a, b) => a.name.localeCompare(b.name)),
+      selected: cols.flatMap((c) => visible.filter((x) => x.name === c)),
+      available: visible.filter((x) => !cols.includes(x.name) && x.count > 0).sort((a, b) => a.name.localeCompare(b.name)),
+      empty: visible.filter((x) => !cols.includes(x.name) && x.count === 0),
     };
-  }, [fields, fieldFilter]);
+  }, [fields, fieldFilter, cols]);
 
   const caret = err && err.position !== null ? `${q}\n${" ".repeat(Math.min(err.position, q.length))}^ ${err.error}` : null;
   const down = !!err?.down;
 
-  // a render function, not a component: a component defined here would remount (and lose focus) on every render
-  const fieldRow = (f: FieldsResult["fields"][number]) => (
-    <div key={f.name}>
-      <button className="field" aria-expanded={topField === f.name} onClick={() => toggleTop(f.name)} title={f.type}>{f.name}</button>
-      {topField === f.name && (
-        <div className="vals">
-          {!top || top.field !== f.name ? <Skeleton rows={3} /> : top.values.length === 0 ? <small>no values</small> : top.values.map((v) => (
-            <div key={v.value} className="val">
-              <button className="btn sm" title="Include" aria-label={`Include ${v.value}`} onClick={() => setParams({ q: addTerm(q, f.name, v.value, false) })}>+</button>
-              <button className="btn sm" title="Exclude" aria-label={`Exclude ${v.value}`} onClick={() => setParams({ q: addTerm(q, f.name, v.value, true) })}>-</button>
-              <span className="v" title={v.value}>{v.value.length > 80 ? v.value.slice(0, 80) + "..." : v.value}</span>
-              <span className="c">{v.count.toLocaleString("en-US")}</span>
-            </div>
-          ))}
+  // render functions, not components: a component defined here would remount (and lose focus) on every render
+  const fieldRow = (f: Field) => {
+    const on = cols.includes(f.name);
+    return (
+      <div key={f.name}>
+        <div className="fieldrow">
+          <button className="btn sm colbtn" aria-pressed={on} aria-label={`${on ? "Remove" : "Add"} column ${f.name}`} title={on ? "Remove column" : "Add column"} onClick={() => toggleCol(f.name)}>{on ? "×" : "+"}</button>
+          <button className="field" aria-expanded={topField === f.name} onClick={() => toggleTop(f.name)} title={`${f.type}, ${f.count.toLocaleString("en-US")} events with a value`}>{f.name}</button>
         </div>
-      )}
-    </div>
-  );
+        {topField === f.name && (
+          <div className="vals">
+            {!top || top.field !== f.name ? <Skeleton rows={3} /> : top.values.length === 0 ? <small>no values</small> : top.values.map((v) => (
+              <div key={v.value} className="val">
+                <button className="btn sm" title="Include" aria-label={`Include ${v.value}`} onClick={() => setParams({ q: addTerm(q, f.name, v.value, false) })}>+</button>
+                <button className="btn sm" title="Exclude" aria-label={`Exclude ${v.value}`} onClick={() => setParams({ q: addTerm(q, f.name, v.value, true) })}>-</button>
+                <span className="v" title={v.value}>{v.value.length > 80 ? v.value.slice(0, 80) + "..." : v.value}</span>
+                <span className="c">{v.count.toLocaleString("en-US")}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  // every value is from a log and hostile: React text nodes only
+  const cell = (name: string, r: EventRow) => {
+    const v = r[name];
+    if (name === "ir.code.symbol") return <td key={name}><CodeLink row={r} incident={id} /></td>;
+    if (v === null || v === undefined || v === "") return <td key={name} className="muted">-</td>;
+    if (name === "http.response.status_code") return <td key={name} className={`right ${statusClass(v)}`}>{String(v)}</td>;
+    const t = typeOf.get(name);
+    if (t === "bigint") return <td key={name} className="right">{Number(v).toLocaleString("en-US")}</td>;
+    if (t === "int") return <td key={name} className="right">{String(v)}</td>;
+    return <td key={name} title={String(v)}>{String(v)}</td>;
+  };
 
   return (
     <main>
-      <form onSubmit={(e) => { e.preventDefault(); setParams({ q: draft }); }} className="qbar" role="search">
+      <form onSubmit={(e) => { e.preventDefault(); setParams({ ...indexPatch(indexDraft), q: draft }); }} className="qbar" role="search">
+        <input className="input mono idx-in" value={indexDraft} onChange={(e) => setIndexDraft(e.target.value)} onBlur={() => commitIndex(indexDraft)}
+          list="ir-indices" spellCheck={false} autoComplete="off" placeholder="* (all)" aria-label="Index pattern" title="Index pattern over event.dataset, like a Kibana data view: apache.access*, system.*, a,b" />
+        <datalist id="ir-indices">
+          {indexSuggestions(datasets).map((s) => <option key={s} value={s}>{indices.filter((i) => matchIndex(s, i.name)).reduce((n, i) => n + i.count, 0).toLocaleString("en-US")} events</option>)}
+        </datalist>
         <input ref={qRef} className="input" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} autoComplete="off"
           placeholder="Search events (KQL)" aria-label="Query" />
         <button className="btn primary">Search</button>
       </form>
-      <div className="hint">e.g. <code>{HINT}</code> &middot; press <kbd>/</kbd> to focus</div>
+      <div className="hint">
+        index <code>{index || "*"}</code>: {matched.length ? matched.map((i) => i.name).join(", ") : "no dataset matches"} &middot; e.g. <code>{HINT}</code> &middot; press <kbd>/</kbd> to focus
+      </div>
       {err && !down && <div className="qerr" role="alert">{caret ?? err.error}</div>}
       {down && <ApiDown onRetry={() => setTick((n) => n + 1)} />}
 
@@ -201,7 +250,7 @@ function Discover() {
           {!TZS.some(([v]) => v === tz) && <option value={tz}>{tzName(tz)}</option>}
         </select></label>
         <button className={`btn${logScale ? " active" : ""}`} aria-pressed={logScale} onClick={() => setParams({ log: logScale ? "" : "1" })}>Log scale</button>
-        <a className="btn" href={`${base}/export?${qs()}`} download title="Elasticsearch _bulk body (NDJSON, ECS) of the events matching this query, range and host">Export _bulk</a>
+        <a className="btn" href={`${base}/export?${qs()}`} download title="Elasticsearch _bulk body (NDJSON, ECS) of the events matching this index, query, range and host">Export _bulk</a>
       </div>
 
       <Histogram data={hist} tz={tz} log={logScale} loading={loading} onRange={(f, t) => setParams({ from: f, to: t, all: "" })} />
@@ -209,11 +258,18 @@ function Discover() {
       <div className="layout">
         <aside className="side" aria-label="Fields">
           <input className="input" style={{ width: "100%" }} value={fieldFilter} onChange={(e) => setFieldFilter(e.target.value)} placeholder="Filter fields" aria-label="Filter fields" />
-          <h3>Common</h3>
-          {common.map(fieldRow)}
-          {other.length > 0 && <h3>Other</h3>}
-          {other.map(fieldRow)}
-          {common.length + other.length === 0 && <small>No matching fields</small>}
+          <h3>Selected fields {colsParam && <button className="btn sm" onClick={() => setParams({ cols: "" })} title="Back to the default columns of this index">Reset</button>}</h3>
+          {selected.map(fieldRow)}
+          {selected.length === 0 && <small>None: the table shows only the time</small>}
+          <h3>Available fields</h3>
+          {available.map(fieldRow)}
+          {available.length === 0 && <small>No matching fields</small>}
+          {empty.length > 0 && (
+            <details style={{ marginTop: 8 }}>
+              <summary className="muted">Empty in this index ({empty.length})</summary>
+              {empty.map(fieldRow)}
+            </details>
+          )}
         </aside>
 
         <section style={{ minWidth: 0 }} aria-busy={loading}>
@@ -222,39 +278,37 @@ function Discover() {
             <span>Times in {tzName(tz)}</span>
           </div>
           <table className="dt" style={{ opacity: loading && rows.length ? 0.6 : 1 }}>
-            <colgroup><col style={{ width: 160 }} /><col style={{ width: 140 }} /><col style={{ width: 72 }} /><col style={{ width: 64 }} /><col style={{ width: 84 }} /><col style={{ width: 250 }} /><col /></colgroup>
+            <colgroup>
+              <col style={{ width: 160 }} />
+              {/* the last column takes the rest of the width */}
+              {cols.map((c, i) => <col key={c} style={i < cols.length - 1 ? { width: COL_WIDTH[c] ?? 200 } : undefined} />)}
+            </colgroup>
             <thead>
               <tr>
                 <th aria-sort={asc ? "ascending" : "descending"}>
                   <button className="th-sort" onClick={() => setParams({ sort: asc ? "" : "asc" })} title={asc ? "Oldest first (click for newest first)" : "Newest first (click for oldest first)"}>
                     Time ({tzName(tz)}) {asc ? "↑" : "↓"}
                   </button>
-                </th><th>source.ip</th><th>method</th><th className="right">status</th><th className="right">bytes</th><th>code</th><th>url.decoded / message</th>
+                </th>
+                {cols.map((c) => (
+                  <th key={c} className={typeOf.get(c) === "int" || typeOf.get(c) === "bigint" ? "right" : undefined}>
+                    <span className="th-col">{c}<button className="th-x" aria-label={`Remove column ${c}`} title="Remove column" onClick={() => toggleCol(c)}>×</button></span>
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
               {rows.map((r) => {
                 const rid = String(r.id);
-                const url = r["url.decoded"];
-                const unparsed = String(r["event.dataset"] ?? "").endsWith(".unparsed");
-                const bytes = r["http.response.body.bytes"];
                 return (
                   <Fragment key={rid}>
                     <tr className="ev" tabIndex={0} aria-expanded={open === rid} ref={(el) => { if (el) rowRefs.current.set(rid, el); else rowRefs.current.delete(rid); }}
                       onClick={() => setOpen(open === rid ? null : rid)}
                       onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) setOpen(open === rid ? null : rid); }}>
                       <td>{fmtTime(r["@timestamp"], tz)}</td>
-                      <td>{r["source.ip"]}</td>
-                      <td>{r["http.request.method"]}</td>
-                      <td className={`right ${statusClass(r["http.response.status_code"])}`}>{r["http.response.status_code"]}</td>
-                      <td className="right">{typeof bytes === "number" ? bytes.toLocaleString("en-US") : ""}</td>
-                      <td><CodeLink row={r} incident={id} /></td>
-                      <td title={typeof url === "string" ? url : String(r.message ?? "")}>
-                        {/* not a request (error logs, unparsed lines): the raw line is the useful part */}
-                        {typeof url === "string" ? url : <><span className="noreq">{unparsed ? "(unparsed) " : `[${r["log.level"] ?? r["event.dataset"]}] `}</span>{String(r.message ?? "")}</>}
-                      </td>
+                      {cols.map((c) => cell(c, r))}
                     </tr>
-                    {open === rid && <tr><td colSpan={7} style={{ padding: 0 }}><EventDetail incident={id} id={rid} tz={tz} /></td></tr>}
+                    {open === rid && <tr><td colSpan={cols.length + 1} style={{ padding: 0 }}><EventDetail incident={id} id={rid} tz={tz} /></td></tr>}
                   </Fragment>
                 );
               })}
@@ -262,7 +316,7 @@ function Discover() {
           </table>
           {loading && rows.length === 0 && <Skeleton rows={10} />}
           {!loading && !err && rows.length === 0 && (
-            <div className="empty">No events match<br /><code>{q || "(empty query)"}</code><br /><small>in the selected time range and host. Try All data.</small></div>
+            <div className="empty">No events match<br /><code>{q || "(empty query)"}</code><br /><small>in index <code>{index || "*"}</code>, the selected time range and host. Try All data.</small></div>
           )}
           {next && <p><button className="btn" onClick={loadMore}>Load more</button></p>}
         </section>

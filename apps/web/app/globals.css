@@ -141,6 +141,12 @@ table.t .num { text-align: right; font-variant-numeric: tabular-nums; }
 .side h3 { margin: 10px 0 4px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
 .side .field { display: block; width: 100%; text-align: left; background: none; border: 0; color: var(--text); font: 13px var(--mono); padding: 2px 4px; cursor: pointer; border-radius: 3px; }
 .side .field:hover, .side .field[aria-expanded="true"] { background: var(--surface-2); }
+.side .fieldrow { display: flex; align-items: center; gap: 2px; }
+.side .fieldrow .field { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side .colbtn { flex: none; width: 22px; padding: 0; opacity: 0.55; }
+.side .fieldrow:hover .colbtn, .side .colbtn:focus-visible, .side .colbtn[aria-pressed="true"] { opacity: 1; }
+.side h3 .btn { margin-left: 6px; vertical-align: middle; }
+.qbar .idx-in { flex: 0 0 210px; }
 .vals { margin: 2px 0 6px 6px; }
 .val { display: flex; align-items: baseline; gap: 4px; font-family: var(--mono); font-size: 12px; }
 .val .v { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -151,6 +157,10 @@ table.dt { width: 100%; border-collapse: separate; border-spacing: 0; table-layo
 table.dt th { position: sticky; top: var(--topbar-h); z-index: 5; background: var(--surface-2); text-align: left; font: 600 12px var(--sans); color: var(--muted); padding: 5px 8px; border-bottom: 1px solid var(--border); }
 table.dt th .th-sort { background: none; border: 0; padding: 0; font: inherit; color: var(--text); cursor: pointer; }
 table.dt th .th-sort:hover { text-decoration: underline; }
+table.dt th .th-col { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; overflow: hidden; }
+table.dt th .th-x { background: none; border: 0; padding: 0 2px; color: var(--muted); cursor: pointer; font: inherit; opacity: 0; }
+table.dt th:hover .th-x, table.dt th .th-x:focus-visible { opacity: 1; }
+table.dt th .th-x:hover { color: var(--text); }
 table.dt td { padding: 3px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 table.dt tr.ev { cursor: pointer; }
 table.dt tr.ev:nth-child(4n+1) td { background: color-mix(in srgb, var(--surface-2) 45%, var(--surface)); }

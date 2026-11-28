@@ -50,6 +50,7 @@ const S = (description: string, type = "string", extra: Record<string, unknown> 
 const INC = S("incident id (from list_incidents)");
 const HOST = S("host id or hostname (from list_hosts)");
 const KQL = S('KQL subset, e.g. status >= 400 AND url:*union*, ip:"203.0.113.5", event.dataset:system.auth AND event.outcome:failure');
+const INDEX = S("dataset pattern(s) like in Kibana, comma-separated, * wildcard: apache.access*, apache.error*, system.auth*, system.*, auditd.log*; default all");
 const FROM = S("ISO date-time, inclusive");
 const TO = S("ISO date-time, inclusive");
 
@@ -73,7 +74,7 @@ export function registerMcp(app: FastifyInstance) {
   };
   const filters = async (a: Args, inc: string) => {
     const host = str(a, "host");
-    return { q: str(a, "query") ?? "", from: str(a, "from"), to: str(a, "to"), host: host && (await hostId(inc, host)) };
+    return { q: str(a, "query") ?? "", index: str(a, "index"), from: str(a, "from"), to: str(a, "to"), host: host && (await hostId(inc, host)) };
   };
 
   const tools: { name: string; description: string; inputSchema: Record<string, unknown>; run(a: Args): Promise<unknown> }[] = [
@@ -103,7 +104,7 @@ export function registerMcp(app: FastifyInstance) {
       description: "Search log events (access, error, auth/syslog, audit) with KQL; newest first unless sort=asc. Each event has a stable link for reports. Page with `after` = the previous `next`.",
       inputSchema: {
         type: "object", required: ["incident"],
-        properties: { incident: INC, query: KQL, from: FROM, to: TO, host: HOST, limit: S("max events, default 50, at most 500", "integer"), after: S("cursor from a previous call"), sort: S("desc (default) or asc", "string", { enum: ["desc", "asc"] }) },
+        properties: { incident: INC, index: INDEX, query: KQL, from: FROM, to: TO, host: HOST, limit: S("max events, default 50, at most 500", "integer"), after: S("cursor from a previous call"), sort: S("desc (default) or asc", "string", { enum: ["desc", "asc"] }) },
       },
       run: async (a) => {
         const inc = incident(a);
@@ -116,7 +117,7 @@ export function registerMcp(app: FastifyInstance) {
       description: "Aggregate events matching a KQL query: kind=terms gives the top 10 values of a field with counts; kind=histogram gives event counts per time bucket.",
       inputSchema: {
         type: "object", required: ["incident", "kind"],
-        properties: { incident: INC, kind: S("terms or histogram", "string", { enum: ["terms", "histogram"] }), field: S("field for terms, e.g. source.ip, url.path, user.name, ir.code.symbol"), query: KQL, from: FROM, to: TO, host: HOST },
+        properties: { incident: INC, kind: S("terms or histogram", "string", { enum: ["terms", "histogram"] }), field: S("field for terms, e.g. source.ip, url.path, user.name, ir.code.symbol"), index: INDEX, query: KQL, from: FROM, to: TO, host: HOST },
       },
       run: async (a) => {
         const inc = incident(a);

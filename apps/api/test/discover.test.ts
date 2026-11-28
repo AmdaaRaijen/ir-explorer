@@ -264,7 +264,7 @@ describe("Elasticsearch _bulk export", () => {
 
   it("one action + one document per matching event, ids = event ids, same filter as search", async () => {
     const { app, get } = await setup();
-    const r = await app.inject({ url: "/api/incidents/disc/events/export", query: { q: "status:404", index: "case-x" } });
+    const r = await app.inject({ url: "/api/incidents/disc/events/export", query: { q: "status:404", es_index: "case-x" } });
     expect(r.statusCode).toBe(200);
     expect(r.headers["content-type"]).toContain("application/x-ndjson");
     expect(r.headers["content-disposition"]).toBe('attachment; filename="case-x.ndjson"');
@@ -275,9 +275,45 @@ describe("Elasticsearch _bulk export", () => {
     expect(lines[0].index._index).toBe("case-x");
     expect(lines[1]).toMatchObject({ http: { response: { status_code: 404 } }, host: { name: "WEB01" }, log: { file: { path: expect.stringMatching(/^\/var\/log\/httpd\//) } }, event: { dataset: "apache.access" } });
     expect((await app.inject({ url: "/api/incidents/disc/events/export" })).body.trimEnd().split("\n").length).toBe(2 * 75); // default index ir-<incident>
-    expect((await app.inject({ url: "/api/incidents/disc/events/export", query: { index: "Bad Index" } })).statusCode).toBe(400);
+    expect((await app.inject({ url: "/api/incidents/disc/events/export", query: { es_index: "Bad Index" } })).statusCode).toBe(400);
     expect((await app.inject({ url: "/api/incidents/disc/events/export", query: { q: "status:abc" } })).statusCode).toBe(400);
     expect((await app.inject({ url: "/api/incidents/nope/events/export" })).statusCode).toBe(404);
+    await app.close();
+  });
+});
+
+describe("index patterns (Kibana-style, over event.dataset)", () => {
+  it("indices lists datasets; index narrows search/histogram/top/export; fields count per index; bad patterns are 400", async () => {
+    const app = buildApp();
+    await app.inject({ method: "POST", url: "/api/incidents", payload: { name: "Idx" } });
+    await app.inject({ method: "POST", url: "/api/incidents/idx/import", payload: { path: FIXTURE } });
+    await idle("idx");
+    const get = async (p: string, query: Record<string, string> = {}) => (await app.inject({ url: `/api/incidents/idx/events/${p}`, query })).json();
+
+    const { indices } = await get("indices");
+    expect(indices.map((i: any) => i.name)).toEqual(["apache.access", "apache.access.unparsed", "apache.error", "apache.error.unparsed", "auditd.log", "system.auth"]);
+    const n = (name: string) => indices.find((i: any) => i.name === name).count;
+
+    expect((await get("search", { index: "apache.access*" })).total).toBe(n("apache.access") + n("apache.access.unparsed"));
+    expect((await get("search", { index: "apache.access" })).total).toBe(n("apache.access")); // no wildcard: exact
+    expect((await get("search", { index: "system.*, auditd.log" })).total).toBe(n("system.auth") + n("auditd.log"));
+    expect((await get("search", { index: "*" })).total).toBe(indices.reduce((s: number, i: any) => s + i.count, 0));
+    expect((await get("search", { index: "apache_access" })).total).toBe(0); // _ is literal, not LIKE's any-char
+    expect((await get("search", { index: "system.auth", q: "event.outcome:failure" })).rows.map((r: any) => r["user.name"])).toEqual(["admin"]);
+    const h = await get("histogram", { index: "system.auth" });
+    expect(h.buckets.reduce((s: number, b: any) => s + b.count, 0) + h.missing).toBe(n("system.auth"));
+    expect((await get("top", { index: "system.auth", field: "event.dataset" })).values).toEqual([{ value: "system.auth", count: n("system.auth") }]);
+    const ex = await app.inject({ url: "/api/incidents/idx/events/export", query: { index: "auditd.log" } });
+    expect(ex.body.trimEnd().split("\n").length).toBe(2 * n("auditd.log"));
+
+    const fields = (await get("fields", { index: "system.auth" })).fields;
+    const c = (name: string) => fields.find((f: any) => f.name === name).count;
+    expect(c("event.action")).toBe(n("system.auth"));
+    expect(c("url.path")).toBe(0); // not a web log: the sidebar hides it
+    expect((await get("fields")).fields.find((f: any) => f.name === "url.path").count).toBeGreaterThan(0);
+
+    for (const bad of ["Apache*", "a b", "a;drop", "a/b", "'", Array(12).fill("a").join(",")])
+      expect((await app.inject({ url: "/api/incidents/idx/events/search", query: { index: bad } })).statusCode, bad).toBe(400);
     await app.close();
   });
 });

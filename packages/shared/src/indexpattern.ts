@@ -1,0 +1,33 @@
+// Kibana-style index patterns over event.dataset, and the Discover columns that fit them (pure; the api has the SQL side)
+
+/** same rule as the api: comma-separated patterns over event.dataset, `*` = any run of characters, "" / "*" = everything */
+export function matchIndex(index: string, dataset: string): boolean {
+  const pats = index.split(",").map((s) => s.trim()).filter(Boolean);
+  if (!pats.length || pats.includes("*")) return true;
+  return pats.some((p) => new RegExp(`^${p.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`).test(dataset));
+}
+
+/** patterns to offer in the index picker: everything, each dataset family (x and x.unparsed), and each source (apache.*, system.*) */
+export function indexSuggestions(datasets: string[]): string[] {
+  const fam = [...new Set(datasets.map((d) => d.replace(/\.unparsed$/, "")))];
+  const src = [...new Set(fam.map((d) => d.split(".")[0]))];
+  return ["*", ...src.filter((s) => fam.filter((d) => d.startsWith(s + ".")).length > 1).map((s) => `${s}.*`), ...fam.map((d) => `${d}*`)];
+}
+
+const WEB = ["source.ip", "http.request.method", "http.response.status_code", "http.response.body.bytes", "ir.code.symbol", "url.decoded"];
+const SYSTEM = ["host.hostname", "process.name", "event.action", "event.outcome", "user.name", "source.ip", "message"];
+/** table columns when the user has not picked any: by dataset family when the index holds one family, else dataset + message */
+const DEFAULT_COLS: [RegExp, string[]][] = [
+  [/\.access$/, WEB],
+  [/\.error$/, ["log.level", "source.ip", "ir.code.symbol", "message"]],
+  [/^system\./, SYSTEM],
+  [/^auditd\./, ["event.action", "process.name", "user.name", "source.ip", "event.outcome", "message"]],
+];
+export function defaultCols(index: string, datasets: string[]): string[] {
+  const fam = [...new Set(datasets.filter((d) => matchIndex(index, d)).map((d) => d.replace(/\.unparsed$/, "")))];
+  const hit = (d: string) => DEFAULT_COLS.find(([re]) => re.test(d))?.[1];
+  const picks = fam.map(hit);
+  // one family, or several that share defaults (system.auth + system.syslog)
+  if (picks.length && picks[0] && picks.every((p) => p === picks[0])) return picks[0];
+  return ["event.dataset", "message"];
+}
