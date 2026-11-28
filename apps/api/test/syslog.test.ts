@@ -35,9 +35,11 @@ describe("syslog parser", () => {
       "Jan  1 07:02:01 web01 sshd[1010]: pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=198.51.100.9  user=root",
       "Jan  1 07:03:00 web01 useradd[1020]: new user: name=backdoor, UID=0, GID=0, home=/root, shell=/bin/bash",
       "Jan  1 07:04:00 web01 last message repeated 2 times",
+      "Jan  1 07:05:00 web01 sshd[1030]: pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=client.example.test  user=root",
+      "Jan  1 07:05:01 web01 sshd[1031]: Failed password for root from 2001:db8::7 port 22 ssh2",
       "garbage",
     ].join("\n") + "\n");
-    expect(n).toBe(10);
+    expect(n).toBe(12);
     expect(ev[0]).toMatchObject({ ts: "2026-01-01T00:00:01.000000", ds: "system.auth", host: "web01", prog: "sshd", pid: 1001, action: "ssh_login", outcome: "failure", user: "admin", ip: "203.0.113.5" });
     expect(ev[1]).toMatchObject({ action: "ssh_login", outcome: "success", user: "deploy", ip: "192.0.2.77" });
     expect(ev[2]).toMatchObject({ action: "session_open", outcome: "success", user: "deploy", ip: null });
@@ -47,7 +49,9 @@ describe("syslog parser", () => {
     expect(ev[6]).toMatchObject({ action: "authentication", outcome: "failure", user: "root", ip: "198.51.100.9" });
     expect(ev[7]).toMatchObject({ prog: "useradd", action: "useradd", outcome: "success", user: "backdoor" });
     expect(ev[8]).toMatchObject({ ds: "system.auth", prog: null, action: null, outcome: null, user: null, ts: "2026-01-01T00:04:00.000000" });
-    expect(ev[9]).toMatchObject({ ds: "system.auth.unparsed", ts: null, message: "garbage" });
+    expect(ev[9]).toMatchObject({ action: "authentication", outcome: "failure", user: "root", ip: null }); // rhost is a host name, not an IP
+    expect(ev[10]).toMatchObject({ action: "ssh_login", ip: "2001:db8::7" });
+    expect(ev[11]).toMatchObject({ ds: "system.auth.unparsed", ts: null, message: "garbage" });
   });
 
   it("year: counted back from the file's mtime across Dec -> Jan wraps; a last line after the mtime month is last year", async () => {

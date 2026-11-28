@@ -55,7 +55,8 @@ export async function ingestSyslog(c: DuckDBConnection, f: LogRef, offset: strin
        SELECT *,
          CASE WHEN acc.user <> '' THEN 'ssh_login' WHEN fail.user <> '' OR inv.ip <> '' THEN 'ssh_login'
               WHEN prog = 'sudo' AND sudo.user <> '' THEN 'sudo' WHEN pam.ip <> '' OR pam.user <> '' THEN 'authentication'
-              WHEN sess.user <> '' THEN 'session_open' WHEN list_contains(${ACCOUNT_TOOLS}, prog) THEN prog END AS action
+              WHEN sess.user <> '' THEN 'session_open' WHEN list_contains(${ACCOUNT_TOOLS}, prog) THEN prog END AS action,
+         COALESCE(NULLIF(acc.ip, ''), NULLIF(fail.ip, ''), NULLIF(inv.ip, ''), NULLIF(pam.ip, '')) AS ipraw
        FROM z)
      SELECT left(sha1($1 || '|' || $2 || '|' || line_no), 32), $3, $1, $4, line_no,
        CASE WHEN is_i THEN TRY_CAST(i.ts AS TIMESTAMPTZ)
@@ -63,7 +64,8 @@ export async function ingestSyslog(c: DuckDBConnection, f: LogRef, offset: strin
                                                       '%Y %b %d %H:%M:%S'), '%Y-%m-%d %H:%M:%S') || $5 AS TIMESTAMPTZ) END,
        CASE WHEN is_i OR is_b THEN '${dataset}' ELSE '${dataset}.unparsed' END,
        message,
-       NULLIF(COALESCE(NULLIF(acc.ip, ''), NULLIF(fail.ip, ''), NULLIF(inv.ip, ''), NULLIF(pam.ip, '')), ''),
+       -- sshd/PAM write a host name there when UseDNS resolves it: only an IPv4/IPv6 address is a source.ip (the name stays in message)
+       CASE WHEN regexp_matches(ipraw, '^(?:\\d{1,3}\\.){3}\\d{1,3}$|^[0-9a-fA-F:.]*:[0-9a-fA-F:.]*$') THEN ipraw END,
        CASE WHEN action IS NULL THEN NULL
             ELSE COALESCE(NULLIF(acc.user, ''), NULLIF(fail.user, ''), NULLIF(inv.user, ''), NULLIF(sudo.user, ''), NULLIF(pam.user, ''), NULLIF(sess.user, ''),
                           CASE WHEN list_contains(${ACCOUNT_TOOLS}, prog) THEN NULLIF(acct.user, '') END) END,
