@@ -31,10 +31,14 @@ function Discover() {
   const logScale = sp.get("log") === "1";
   const asc = sp.get("sort") === "asc"; // default newest first
 
-  // all view state lives in the URL
+  // all view state lives in the URL. router.replace is async: until a replace lands, `sp` is the old URL, so two quick changes
+  // (All data, then Search) would each start from it and the second would drop the first. Build on the last requested URL instead.
+  const pending = useRef<string | null>(null);
+  useEffect(() => { if (pending.current === sp.toString()) pending.current = null; }, [sp]);
   const setParams = useCallback((patch: Record<string, string>) => {
-    const p = new URLSearchParams(sp.toString());
+    const p = new URLSearchParams(pending.current ?? sp.toString());
     for (const [k, v] of Object.entries(patch)) (v ? p.set(k, v) : p.delete(k));
+    pending.current = p.toString();
     router.replace(`${pathname}?${p}`);
   }, [sp, router, pathname]);
 
@@ -74,7 +78,8 @@ function Discover() {
     api<{ max: string | null }>(`${base}/range`).then((r) => {
       const max = r.ok && r.data.max ? Date.parse(r.data.max) : null;
       setLatest(max);
-      if (max !== null && !from && !to && !all) setParams({ from: new Date(max - 30 * DAY).toISOString(), to: new Date(max).toISOString() });
+      // only when the user has not changed anything meanwhile (pending): the default must not overwrite their first click
+      if (max !== null && !from && !to && !all && pending.current === null) setParams({ from: new Date(max - 30 * DAY).toISOString(), to: new Date(max).toISOString() });
       setBoot(true);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
