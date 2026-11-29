@@ -43,6 +43,18 @@ describe("access log parser", () => {
     expect(d).toMatchObject({ "event.dataset": "apache.access.unparsed", message: "" });
   });
 
+  it("names the dataset after the web server: apache2 is apache, tomcat (common format) is tomcat", async () => {
+    const one = async (logical: string) => {
+      const { ev } = await ingest(write(logical.replace(/\//g, "_"), COMMON + "\n"), logical);
+      const r = (await ev()).find((e: any) => e["url.path"] && e.file_id === "f");
+      await rows(await incidentDb("t"), `DELETE FROM events`);
+      return r;
+    };
+    expect(await one("/var/log/apache2/access.log")).toMatchObject({ "event.dataset": "apache.access", "http.response.status_code": 404 });
+    expect(await one("/var/log/tomcat9/localhost_access_log.2026-01-01.txt")).toMatchObject({ "event.dataset": "tomcat.access", "source.ip": "198.51.100.1", "url.path": "/c" });
+    expect(await one("/var/log/nginx/access.log")).toMatchObject({ "event.dataset": "nginx.access" });
+  });
+
   it("converts @timestamp to UTC", async () => {
     await ingest(write("a.log", COMBINED + "\n" + COMMON + "\n"));
     const r = await rows<any>(
@@ -179,6 +191,10 @@ describe("rotation dedupe", () => {
     expect(isAccessLogPath("/var/log/httpd/ssl_access_log-2023.gz")).toBe(true);
     expect(isAccessLogPath("/var/log/nginx/site/access.log.1")).toBe(true);
     expect(isAccessLogPath("/etc/httpd/logs/x_access.log")).toBe(true);
+    expect(isAccessLogPath("/var/log/apache2/other_vhosts_access.log.2.gz")).toBe(true);
+    expect(isAccessLogPath("/var/log/tomcat/localhost_access_log.2026-01-01.txt")).toBe(true);
+    expect(isAccessLogPath("/var/log/tomcat9/localhost_access_log.2026-01-01.txt")).toBe(true);
+    expect(isAccessLogPath("/var/log/tomcat/catalina.2026-01-01.log")).toBe(false);
     expect(isAccessLogPath("/var/log/httpd/error_log")).toBe(false);
     expect(isAccessLogPath("/var/log/messages")).toBe(false);
     expect(isAccessLogPath("/tmp/access.log")).toBe(false);

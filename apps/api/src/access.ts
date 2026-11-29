@@ -4,7 +4,8 @@ import { createReadStream } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { createGunzip } from "node:zlib";
 
-const LOG_PATH = /^\/(?:var\/log\/(?:httpd|nginx)|etc\/httpd\/logs)\/(?:.*\/)?[^/]*access[^/]*log[^/]*$/;
+// httpd (RHEL), apache2 (Debian), nginx, tomcat/tomcat9 (AccessLogValve: localhost_access_log.2026-01-01.txt, common format)
+const LOG_PATH = /^\/(?:var\/log\/(?:httpd|apache2|nginx|tomcat\d*)|etc\/httpd\/logs)\/(?:.*\/)?[^/]*access[^/]*log[^/]*$/;
 export const isAccessLogPath = (p: string) => LOG_PATH.test(p) && !/\.(tar|sha256|bz2|xz|zip|zst)$/.test(p);
 
 /** plain + .gz of the same rotation: keep the plain one, report the skipped .gz paths */
@@ -71,7 +72,7 @@ export async function stageLines(c: DuckDBConnection, storedPath: string): Promi
 /** Stream one file into a temp table, then parse it with DuckDB SQL into events. Returns the line count. */
 export async function ingestAccessLog(c: DuckDBConnection, f: LogRef): Promise<number> {
   const n = await stageLines(c, f.storedPath);
-  const dataset = f.path.startsWith("/var/log/nginx/") ? "nginx.access" : "apache.access";
+  const dataset = f.path.startsWith("/var/log/nginx/") ? "nginx.access" : /^\/var\/log\/tomcat\d*\//.test(f.path) ? "tomcat.access" : "apache.access";
   await c.run(
     `INSERT INTO events (id, host_id, acquisition_id, file_id, line_no, "@timestamp", "event.dataset", message, "source.ip", "http.request.method",
        "url.path", "url.query", "url.original", "url.decoded", "http.version", "http.response.status_code", "http.response.body.bytes",
