@@ -70,27 +70,35 @@ const sha256 = async (file: string) => {
  */
 export async function walkTree(artifactDir: string): Promise<FileRow[]> {
   const out: FileRow[] = [];
-  const add = async (abs: string, p: string, type: string) => {
-    const st = await lstat(abs);
+  const add = (abs: string, p: string, type: string) =>
     out.push({
-      path: p, stored_path: abs, type, size: st.size, mode: null, owner: null, group: null, link_target: null,
-      mtime: st.mtime.toISOString(), sha256: type === "f" ? await sha256(abs) : null,
+      path: p, stored_path: abs, type, size: null, mode: null, owner: null, group: null, link_target: null, mtime: null, sha256: null,
       atime: null, ctime: null, // our copy's atime/ctime say nothing about the server; they only come from <kind>_times.txt
     });
-  };
   const walk = async (dir: string, root: string, base: string) => {
     for (const e of await readdir(dir, { withFileTypes: true })) {
       const abs = path.join(dir, e.name);
       const type = e.isDirectory() ? "d" : e.isSymbolicLink() ? "l" : e.isFile() ? "f" : "o";
-      await add(abs, base + "/" + path.relative(root, abs).split(path.sep).join("/"), type);
+      add(abs, base + "/" + path.relative(root, abs).split(path.sep).join("/"), type);
       if (type === "d") await walk(abs, root, base);
     }
   };
   for (const e of await readdir(artifactDir, { withFileTypes: true })) {
     const abs = path.join(artifactDir, e.name);
     if (e.isDirectory()) await walk(abs, abs, prefixBase(e.name, await readdir(abs)));
-    else if (e.isFile()) await add(abs, `/_acq/${path.basename(artifactDir)}/${e.name}`, "f");
+    else if (e.isFile()) add(abs, `/_acq/${path.basename(artifactDir)}/${e.name}`, "f");
   }
+  // lstat + sha256 16 at a time: in trees of many small files (vendor/, node_modules) the per-file cost, not disk bandwidth, is what takes the time
+  let next = 0;
+  await Promise.all(Array.from({ length: 16 }, async () => {
+    while (next < out.length) {
+      const f = out[next++];
+      const st = await lstat(f.stored_path!);
+      f.size = st.size;
+      f.mtime = st.mtime.toISOString();
+      if (f.type === "f") f.sha256 = await sha256(f.stored_path!);
+    }
+  }));
   return out;
 }
 

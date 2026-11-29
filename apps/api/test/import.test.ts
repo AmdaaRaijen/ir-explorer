@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -44,6 +45,7 @@ describe("artifact scan and path stripping", () => {
     const log = f.find((x) => x.path === "/var/log/httpd/shop_access.log")!;
     expect(log.stored_path).toBe(path.join(LOGDIR, "shop_access.log"));
     expect(f.filter((x) => x.type === "f").every((x) => /^[0-9a-f]{64}$/.test(x.sha256!))).toBe(true);
+    expect(log.sha256).toBe(createHash("sha256").update(readFileSync(log.stored_path!)).digest("hex")); // hashed in parallel: still its own hash
     expect(f.some((x) => x.path.includes("var_log/"))).toBe(false);
   });
 });
