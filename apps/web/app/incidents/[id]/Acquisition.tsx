@@ -2,6 +2,7 @@
 import { ACQ_ITEMS, type AcqItem, type IncidentDetail } from "@ir/shared";
 import { useState } from "react";
 import { Badge, CopyButton } from "../../components/Bits";
+import Icon from "../../components/Icon";
 
 const LEVEL = { required: "err", recommended: "warn", optional: "muted" } as const;
 const num = (n: number) => n.toLocaleString("en-US");
@@ -81,13 +82,13 @@ export default function Acquisition({ inc }: { inc: IncidentDetail }) {
 
       <h2>Acquisition script</h2>
       <p>
-        <a className="btn primary" href="/api/acquisition/script" download>Download ir-acquire.sh</a>{" "}
+        <a className="btn primary" href="/api/acquisition/script" download><Icon name="download" />Download ir-acquire.sh</a>{" "}
         <small>bash, run as root. Uses only coreutils, find, tar, gzip and sha256sum; ps, ss/netstat, lsof, who, last and ip when present. Writes only to its output folder.</small>
       </p>
       <ScriptView />
 
       <h2>Step by step</h2>
-      <ol style={{ paddingLeft: 20, margin: 0, display: "grid", gap: 4 }}>
+      <ol className="steps">
         <li>Download the script here, on your workstation, check its sha256 against the one shown under <b>View the script</b>, and copy it to the server with <code>scp</code>. Do not download it from the compromised host to the IR server.</li>
         <li>Run it as root, with an output folder on a disk that has enough free space: <code>bash ir-acquire.sh /mnt/usb/ir-acq</code>. Volatile state is collected first, then the files. Optional parts that are missing on this server are skipped.</li>
         <li>Note the archive path, size and sha256 that the script prints at the end.</li>

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ApiDown, Skeleton } from "./components/Bits";
+import Icon from "./components/Icon";
 import { api } from "./lib/api";
 
 export default function Home() {
@@ -29,27 +30,31 @@ export default function Home() {
 
   return (
     <main>
-      <h1>Incidents</h1>
+      <div className="pagehead">
+        <h1>Incidents</h1>
+        {list && <span className="sub">{list.length}</span>}
+        <span className="spacer" />
+        <form onSubmit={create} className="row">
+          <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="New incident name" aria-label="New incident name" required size={32} />
+          <button className="btn primary"><Icon name="plus" />Create</button>
+        </form>
+      </div>
+      {err && <div className="err-text" role="alert" style={{ margin: "-8px 0 12px", textAlign: "right" }}>{err}</div>}
       {down && <ApiDown onRetry={load} />}
-      <form onSubmit={create} className="row" style={{ marginBottom: 12 }}>
-        <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="New incident name" aria-label="New incident name" required size={36} />
-        <button className="btn primary">Create</button>
-        {err && <span className="err-text" role="alert">{err}</span>}
-      </form>
       {list === null && !down ? <Skeleton rows={4} /> : (
         <table className="t">
           <thead><tr><th>Name</th><th>Id</th><th>Created</th><th className="num">Hosts</th><th className="num">Events</th></tr></thead>
           <tbody>
             {list?.map((i) => (
               <tr key={i.id}>
-                <td><Link href={`/incidents/${i.id}`}>{i.name}</Link></td>
+                <td><Link href={`/incidents/${i.id}`} style={{ fontWeight: 500 }}>{i.name}</Link></td>
                 <td className="mono">{i.id}</td>
                 <td className="mono">{i.created_at.slice(0, 19)}</td>
                 <td className="num mono">{i.hosts}</td>
                 <td className="num mono">{i.events.toLocaleString("en-US")}</td>
               </tr>
             ))}
-            {list?.length === 0 && <tr><td colSpan={5} className="empty">No incidents yet. Create one above.</td></tr>}
+            {list?.length === 0 && <tr><td colSpan={5} className="empty"><Icon name="folder" size={24} />No incidents yet. Name one above and press Create.</td></tr>}
           </tbody>
         </table>
       )}

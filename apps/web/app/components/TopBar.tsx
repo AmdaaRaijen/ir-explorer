@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useParams, usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
+import Icon from "./Icon";
 
 function ThemeToggle() {
   const [theme, setTheme] = useState<"light" | "dark" | null>(null); // null until mounted: server and first client render agree
@@ -17,8 +18,8 @@ function ThemeToggle() {
     setTheme(next);
   };
   return (
-    <button className="btn sm" onClick={flip} aria-label="Toggle dark and light theme" title="Toggle theme">
-      {theme === null ? "Theme" : theme === "dark" ? "Dark" : "Light"}
+    <button className="btn ghost icon" onClick={flip} aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"} title="Toggle theme">
+      {theme !== null && <Icon name={theme === "dark" ? "sun" : "moon"} />}
     </button>
   );
 }
@@ -37,7 +38,7 @@ export default function TopBar() {
 
   return (
     <header className="topbar">
-      <Link href="/" className="brand">IR Explorer</Link>
+      <Link href="/" className="brand"><span className="mark" aria-hidden>IR</span>IR Explorer</Link>
       <nav className="crumbs" aria-label="Breadcrumb">
         <Link href="/">Incidents</Link>
         {id && <><span aria-hidden>/</span><span className="cur">{name ?? id}</span></>}

@@ -1,8 +1,9 @@
 "use client";
 import type { EventRow, FieldsResult, HistogramResult, Host, IndicesResult, SearchResult, TopResult } from "@ir/shared";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { ApiDown, Skeleton } from "../../../components/Bits";
+import Icon from "../../../components/Icon";
 import { api, type ApiError } from "../../../lib/api";
 import CodeLink from "./CodeLink";
 import EventDetail from "./Detail";
@@ -183,19 +184,25 @@ function Discover() {
     return (
       <div key={f.name}>
         <div className="fieldrow">
-          <button className="btn sm colbtn" aria-pressed={on} aria-label={`${on ? "Remove" : "Add"} column ${f.name}`} title={on ? "Remove column" : "Add column"} onClick={() => toggleCol(f.name)}>{on ? "×" : "+"}</button>
+          <span className={`ty${f.type === "int" || f.type === "bigint" ? " num" : f.type === "timestamp" ? " time" : ""}`} title={f.type} aria-hidden>{f.type === "timestamp" ? <Icon name="clock" size={11} /> : f.type === "text" ? "t" : "#"}</span>
           <button className="field" aria-expanded={topField === f.name} onClick={() => toggleTop(f.name)} title={`${f.type}, ${f.count.toLocaleString("en-US")} events with a value`}>{f.name}</button>
+          <button className="btn sm icon colbtn" aria-pressed={on} aria-label={`${on ? "Remove" : "Add"} column ${f.name}`} title={on ? "Remove column" : "Add column"} onClick={() => toggleCol(f.name)}><Icon name={on ? "x" : "plus"} size={12} /></button>
         </div>
         {topField === f.name && (
           <div className="vals">
-            {!top || top.field !== f.name ? <Skeleton rows={3} /> : top.values.length === 0 ? <small>no values</small> : top.values.map((v) => (
-              <div key={v.value} className="val">
-                <button className="btn sm" title="Include" aria-label={`Include ${v.value}`} onClick={() => setParams({ q: addTerm(q, f.name, v.value, false) })}>+</button>
-                <button className="btn sm" title="Exclude" aria-label={`Exclude ${v.value}`} onClick={() => setParams({ q: addTerm(q, f.name, v.value, true) })}>-</button>
-                <span className="v" title={v.value}>{v.value.length > 80 ? v.value.slice(0, 80) + "..." : v.value}</span>
-                <span className="c">{v.count.toLocaleString("en-US")}</span>
-              </div>
-            ))}
+            {!top || top.field !== f.name ? <Skeleton rows={3} /> : top.values.length === 0 ? <small>no values</small> : (
+              <>
+                <div className="total">Top {top.values.length} of {top.total.toLocaleString("en-US")} events</div>
+                {top.values.map((v) => (
+                  <div key={v.value} className="val" style={{ "--p": `${top.total ? (v.count / top.total) * 100 : 0}%` } as CSSProperties}>
+                    <span className="v" title={v.value}>{v.value.length > 80 ? v.value.slice(0, 80) + "..." : v.value}</span>
+                    <span className="c">{v.count.toLocaleString("en-US")}</span>
+                    <button className="btn sm icon" title="Include" aria-label={`Include ${v.value}`} onClick={() => setParams({ q: addTerm(q, f.name, v.value, false) })}><Icon name="plus" size={12} /></button>
+                    <button className="btn sm icon" title="Exclude" aria-label={`Exclude ${v.value}`} onClick={() => setParams({ q: addTerm(q, f.name, v.value, true) })}><Icon name="minus" size={12} /></button>
+                  </div>
+                ))}
+              </>
+            )}
           </div>
         )}
       </div>
@@ -207,7 +214,7 @@ function Discover() {
     const v = r[name];
     if (name === "ir.code.symbol") return <td key={name}><CodeLink row={r} incident={id} /></td>;
     if (v === null || v === undefined || v === "") return <td key={name} className="muted">-</td>;
-    if (name === "http.response.status_code") return <td key={name} className={`right ${statusClass(v)}`}>{String(v)}</td>;
+    if (name === "http.response.status_code") return <td key={name} className="right"><span className={`chip ${statusClass(v)}`}>{String(v)}</span></td>;
     const t = typeOf.get(name);
     if (t === "bigint") return <td key={name} className="right">{Number(v).toLocaleString("en-US")}</td>;
     if (t === "int") return <td key={name} className="right">{String(v)}</td>;
@@ -223,7 +230,8 @@ function Discover() {
           {/* Chrome shows only the label, not the value: the label carries the pattern too */}
           {indexSuggestions(datasets).map((s) => <option key={s} value={s}>{`${s}  (${indices.filter((i) => matchIndex(s, i.name)).reduce((n, i) => n + i.count, 0).toLocaleString("en-US")} events)`}</option>)}
         </datalist>
-        <input ref={qRef} className="input" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} autoComplete="off"
+        <span className="lead" aria-hidden><Icon name="search" /></span>
+        <input ref={qRef} className="input q-in" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} autoComplete="off"
           placeholder="Search events (KQL)" aria-label="Query" />
         <button className="btn primary">Search</button>
       </form>
@@ -234,10 +242,13 @@ function Discover() {
       {down && <ApiDown onRetry={() => setTick((n) => n + 1)} />}
 
       <div className="toolbar">
-        {PRESETS.map(([key, label, days]) => (
-          <button key={key} className={`btn${activePreset === key ? " active" : ""}`} aria-pressed={activePreset === key} onClick={() => preset(days)} disabled={latest === null}>{label}</button>
-        ))}
-        <button className={`btn${all ? " active" : ""}`} aria-pressed={all} onClick={() => setParams({ all: "1", from: "", to: "" })}>All data</button>
+        <Icon name="clock" className="ico muted" />
+        <div className="seg" role="group" aria-label="Time range">
+          {PRESETS.map(([key, label, days]) => (
+            <button key={key} className={`btn${activePreset === key ? " active" : ""}`} aria-pressed={activePreset === key} onClick={() => preset(days)} disabled={latest === null}>{label}</button>
+          ))}
+          <button className={`btn${all ? " active" : ""}`} aria-pressed={all} onClick={() => setParams({ all: "1", from: "", to: "" })}>All data</button>
+        </div>
         {all || (!from && !to) ? (
           <span className="muted">Range: all data</span>
         ) : (
@@ -247,27 +258,28 @@ function Discover() {
           </>
         )}
         <span className="spacer" />
-        <label>Host <select className="select" value={host} onChange={(e) => setParams({ host: e.target.value })}>
-          <option value="">All</option>
+        <label><Icon name="server" /><select className="select" value={host} onChange={(e) => setParams({ host: e.target.value })} aria-label="Host">
+          <option value="">All hosts</option>
           {hosts.map((h) => <option key={h.id} value={h.id}>{h.hostname}</option>)}
         </select></label>
-        <label>Time zone <select className="select" value={tz} onChange={(e) => setParams({ tz: e.target.value })}>
+        <label><Icon name="globe" /><select className="select" value={tz} onChange={(e) => setParams({ tz: e.target.value })} aria-label="Time zone">
           {TZS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           {!TZS.some(([v]) => v === tz) && <option value={tz}>{tzName(tz)}</option>}
         </select></label>
-        <button className={`btn${logScale ? " active" : ""}`} aria-pressed={logScale} onClick={() => setParams({ log: logScale ? "" : "1" })}>Log scale</button>
-        <a className="btn" href={`${base}/export?${qs()}`} download title="Elasticsearch _bulk body (NDJSON, ECS) of the events matching this index, query, range and host">Export _bulk</a>
+        <span className="sep" aria-hidden />
+        <button className={`btn ghost${logScale ? " active" : ""}`} aria-pressed={logScale} onClick={() => setParams({ log: logScale ? "" : "1" })}><Icon name="chart" />Log scale</button>
+        <a className="btn ghost" href={`${base}/export?${qs()}`} download title="Elasticsearch _bulk body (NDJSON, ECS) of the events matching this index, query, range and host"><Icon name="download" />Export _bulk</a>
       </div>
 
       <Histogram data={hist} tz={tz} log={logScale} loading={loading} onRange={(f, t) => setParams({ from: f, to: t, all: "" })} />
 
       <div className="layout">
         <aside className="side" aria-label="Fields">
-          <input className="input" style={{ width: "100%" }} value={fieldFilter} onChange={(e) => setFieldFilter(e.target.value)} placeholder="Filter fields" aria-label="Filter fields" />
-          <h3>Selected fields {colsParam && <button className="btn sm" onClick={() => setParams({ cols: "" })} title="Back to the default columns of this index">Reset</button>}</h3>
+          <input className="input" value={fieldFilter} onChange={(e) => setFieldFilter(e.target.value)} placeholder="Filter fields" aria-label="Filter fields" />
+          <h3>Selected fields <span className="n">{selected.length}</span><span className="spacer" />{colsParam && <button className="btn sm ghost" onClick={() => setParams({ cols: "" })} title="Back to the default columns of this index">Reset</button>}</h3>
           {selected.map(fieldRow)}
           {selected.length === 0 && <small>None: the table shows only the time</small>}
-          <h3>Available fields</h3>
+          <h3>Available fields <span className="n">{available.length}</span></h3>
           {available.map(fieldRow)}
           {available.length === 0 && <small>No matching fields</small>}
           {empty.length > 0 && (
@@ -280,12 +292,12 @@ function Discover() {
 
         <section style={{ minWidth: 0 }} aria-busy={loading}>
           <div className="summary">
-            <span>{total === null ? (loading ? "Loading..." : "") : `${total.toLocaleString("en-US")} events`}{rows.length > 0 && total !== null ? ` (showing ${rows.length.toLocaleString("en-US")})` : ""}</span>
+            <span>{total === null ? (loading ? "Loading..." : "") : <><span className="total">{total.toLocaleString("en-US")}</span> events</>}{rows.length > 0 && total !== null ? ` (showing ${rows.length.toLocaleString("en-US")})` : ""}</span>
             <span>Times in {tzName(tz)}</span>
           </div>
           <table className="dt" style={{ opacity: loading && rows.length ? 0.6 : 1 }}>
             <colgroup>
-              <col style={{ width: 160 }} />
+              <col style={{ width: 190 }} />
               {/* the last column takes the rest of the width */}
               {cols.map((c, i) => <col key={c} style={i < cols.length - 1 ? { width: COL_WIDTH[c] ?? 200 } : undefined} />)}
             </colgroup>
@@ -293,12 +305,12 @@ function Discover() {
               <tr>
                 <th aria-sort={asc ? "ascending" : "descending"}>
                   <button className="th-sort" onClick={() => setParams({ sort: asc ? "" : "asc" })} title={asc ? "Oldest first (click for newest first)" : "Newest first (click for oldest first)"}>
-                    Time ({tzName(tz)}) {asc ? "↑" : "↓"}
+                    Time ({tzName(tz)}) <Icon name={asc ? "arrowUp" : "arrowDown"} size={12} />
                   </button>
                 </th>
                 {cols.map((c) => (
                   <th key={c} className={typeOf.get(c) === "int" || typeOf.get(c) === "bigint" ? "right" : undefined}>
-                    <span className="th-col">{c}<button className="th-x" aria-label={`Remove column ${c}`} title="Remove column" onClick={() => toggleCol(c)}>×</button></span>
+                    <span className="th-col">{c}<button className="th-x" aria-label={`Remove column ${c}`} title="Remove column" onClick={() => toggleCol(c)}><Icon name="x" size={12} /></button></span>
                   </th>
                 ))}
               </tr>
@@ -311,7 +323,7 @@ function Discover() {
                     <tr className="ev" tabIndex={0} aria-expanded={open === rid} ref={(el) => { if (el) rowRefs.current.set(rid, el); else rowRefs.current.delete(rid); }}
                       onClick={() => setOpen(open === rid ? null : rid)}
                       onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) setOpen(open === rid ? null : rid); }}>
-                      <td>{fmtTime(r["@timestamp"], tz)}</td>
+                      <td className="ts">{fmtTime(r["@timestamp"], tz)}</td>
                       {cols.map((c) => cell(c, r))}
                     </tr>
                     {open === rid && <tr><td colSpan={cols.length + 1} style={{ padding: 0 }}><EventDetail incident={id} id={rid} tz={tz} /></td></tr>}
@@ -322,9 +334,14 @@ function Discover() {
           </table>
           {loading && rows.length === 0 && <Skeleton rows={10} />}
           {!loading && !err && rows.length === 0 && (
-            <div className="empty">No events match<br /><code>{q || "(empty query)"}</code><br /><small>in index <code>{index || "*"}</code>, the selected time range and host. Try All data.</small></div>
+            <div className="empty">
+              <Icon name="search" size={24} />
+              No events match <code>{q || "(empty query)"}</code><br />
+              <small>in index <code>{index || "*"}</code>, the selected time range and host.</small>
+              {!all && <div style={{ marginTop: 10 }}><button className="btn" onClick={() => setParams({ all: "1", from: "", to: "" })}>Search all data</button></div>}
+            </div>
           )}
-          {next && <p><button className="btn" onClick={loadMore}>Load more</button></p>}
+          {next && <p style={{ textAlign: "center" }}><button className="btn" onClick={loadMore}>Load more</button></p>}
         </section>
       </div>
     </main>

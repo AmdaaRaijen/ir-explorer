@@ -3,8 +3,10 @@ import type { Host } from "@ir/shared";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { Badge, CopyButton, Skeleton } from "../../../../../components/Bits";
+import Icon from "../../../../../components/Icon";
+import { statusClass } from "../../../discover/util";
 import { api } from "../../../../../lib/api";
 import { discoverUrl, sourceUrl } from "../../../../../lib/links";
 import { useIsDark } from "../../../../../lib/theme";
@@ -78,8 +80,9 @@ function TreeView({ incident, hostId, current, currentDir, filter, go }: { incid
           return (
             <div key={e.path}>
               <div className={`tn${e.path === current ? " sel" : ""}`} style={{ paddingLeft: depth * 12 + 4 }}>
-                {isDir ? <button className="tw" aria-label={isOpen ? "Collapse" : "Expand"} aria-expanded={isOpen} onClick={() => toggle(e.path)}>{isOpen ? "v" : ">"}</button> : <span className="tw" />}
-                <button className={`tl${e.type === "f" && !e.has_content ? " dim" : ""}`} onClick={() => go(e.path)} title={e.type === "f" && !e.has_content ? `${e.path} (listing only)` : e.path}>{e.name}{isDir ? "/" : ""}</button>
+                {isDir ? <button className="tw" aria-label={isOpen ? "Collapse" : "Expand"} aria-expanded={isOpen} onClick={() => toggle(e.path)}><Icon name={isOpen ? "chevronDown" : "chevronRight"} size={12} /></button> : <span className="tw" />}
+                <Icon name={isDir ? "folder" : "file"} size={14} className={`ico${isDir ? " dir" : ""}`} />
+                <button className={`tl${e.type === "f" && !e.has_content ? " dim" : ""}`} onClick={() => go(e.path)} title={e.type === "f" && !e.has_content ? `${e.path} (listing only)` : e.path}>{e.name}</button>
               </div>
               {isDir && isOpen && render(e.path, depth + 1)}
             </div>
@@ -113,7 +116,12 @@ function CodeEditor({ file, dark }: { file: FileDetail; dark: boolean }) {
 
   return (
     <Editor
-      height="62vh" path={file.path} language={langOf(file.path)} value={file.content ?? ""} theme={dark ? "vs-dark" : "vs"}
+      height="62vh" path={file.path} language={langOf(file.path)} value={file.content ?? ""} theme={dark ? "ir-dark" : "ir-light"}
+      beforeMount={(m) => {
+        // same values as --surface / --surface-2 / --border in globals.css (Monaco needs hex, not CSS variables)
+        m.editor.defineTheme("ir-dark", { base: "vs-dark", inherit: true, rules: [], colors: { "editor.background": "#131418", "editorGutter.background": "#131418", "editorLineNumber.foreground": "#5f5f68", "editor.lineHighlightBackground": "#1b1c21" } });
+        m.editor.defineTheme("ir-light", { base: "vs", inherit: true, rules: [], colors: { "editor.background": "#ffffff", "editorLineNumber.foreground": "#9a9aa4", "editor.lineHighlightBackground": "#f1f1f3" } });
+      }}
       options={{ readOnly: true, domReadOnly: true, minimap: { enabled: false }, scrollBeyondLastLine: false, fontSize: 13, automaticLayout: true, renderLineHighlight: "none", wordWrap: "off" }}
       onMount={(e, m) => {
         ed.current = e;
@@ -173,22 +181,22 @@ export default function SourcePage() {
 
   return (
     <main>
-      <div className="row" style={{ marginBottom: 8 }}>
-        <label className="muted">Host{" "}
-          <select className="select" value={hostId} onChange={(e) => router.push(sourceUrl(id, e.target.value, "/"))}>
+      <div className="pathbar">
+        <label className="row muted" style={{ gap: 6 }}><Icon name="server" />
+          <select className="select" value={hostId} onChange={(e) => router.push(sourceUrl(id, e.target.value, "/"))} aria-label="Host">
             {hosts.map((h) => <option key={h.id} value={h.id}>{h.hostname}</option>)}
           </select>
         </label>
-        <nav className="mono" aria-label="Path" style={{ display: "flex", flexWrap: "wrap", gap: 2 }}>
+        <nav aria-label="Path">
           {crumbs.map((c, i) => (
-            <span key={c}>{i > 1 && "/"}{i === crumbs.length - 1 ? <b>{c === "/" ? "/" : c.split("/").pop()}</b> : <Link href={sourceUrl(id, hostId, c)}>{c === "/" ? "/" : c.split("/").pop()}</Link>}</span>
+            <span key={c}>{i > 1 && <span className="s">/</span>}{i === crumbs.length - 1 ? <b>{c === "/" ? "/" : c.split("/").pop()}</b> : <Link href={sourceUrl(id, hostId, c)}>{c === "/" ? "/" : c.split("/").pop()}</Link>}</span>
           ))}
         </nav>
       </div>
 
       <div className="srclayout">
         <aside className="side" aria-label="File tree">
-          <input className="input" style={{ width: "100%", marginBottom: 6 }} value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={`Filter ${currentDir}`} aria-label="Filter the current directory" />
+          <input className="input" style={{ marginBottom: 6 }} value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={`Filter ${currentDir}`} aria-label="Filter the current directory" />
           <TreeView incident={id} hostId={hostId} current={fullPath} currentDir={currentDir} filter={filter} go={go} />
         </aside>
 
@@ -201,7 +209,7 @@ export default function SourcePage() {
               <tbody>
                 {dirListing.entries.map((e) => (
                   <tr key={e.path}>
-                    <td className="mono"><Link href={sourceUrl(id, hostId, e.path)}>{e.name}{e.type === "d" ? "/" : ""}</Link></td>
+                    <td className="mono"><Icon name={e.type === "d" ? "folder" : "file"} size={14} className="ico muted" /> <Link href={sourceUrl(id, hostId, e.path)}>{e.name}{e.type === "d" ? "/" : ""}</Link></td>
                     <td className="num mono">{e.type === "d" ? `${e.child_count} items` : fmtSize(e.size)}</td>
                     <td className="mono">{e.owner ? `${e.owner}:${e.group}` : "-"}</td><td className="mono">{e.mode ?? "-"}</td><td className="mono">{fmtTime(e.mtime)}</td><td className="mono">{fmtTime(e.atime)}</td><td className="mono">{fmtTime(e.ctime)}</td>
                     <td>{e.type === "f" ? (e.has_content ? <Badge kind="ok">acquired</Badge> : <Badge kind="warn">listing only</Badge>) : ""}</td>
@@ -214,24 +222,27 @@ export default function SourcePage() {
 
           {state === "file" && file && (
             <>
-              <div className="panel" style={{ marginBottom: 8 }}>
-                <div className="mono" style={{ fontWeight: 600, overflowWrap: "anywhere" }}>{file.path}</div>
-                <div className="row muted" style={{ marginTop: 4 }}>
-                  <span>{fmtSize(file.size)}</span>
-                  <span>{file.owner ? `${file.owner}:${file.group}` : "owner unknown"}</span>
+              <div style={{ marginBottom: 10 }}>
+                <div className="row" style={{ marginBottom: 4 }}>
+                  <Icon name="file" className="ico muted" />
+                  <span className="mono" style={{ fontWeight: 600, overflowWrap: "anywhere", flex: 1, minWidth: 0 }}>{file.path}</span>
+                  {file.has_content && <a className="btn sm" href={`/api/incidents/${id}/files/${file.id}/raw`} download><Icon name="download" size={12} />Download raw</a>}
+                </div>
+                <div className="meta">
+                  <span><b className="mono">{fmtSize(file.size)}</b></span>
+                  <span className="mono">{file.owner ? `${file.owner}:${file.group}` : "owner unknown"}</span>
                   <span className="mono">{file.mode ?? "-"}</span>
-                  <span>modified {fmtTime(file.mtime)}</span>
-                  <span title="atime">accessed {fmtTime(file.atime)}</span>
-                  <span title="ctime">changed {fmtTime(file.ctime)}</span>
-                  {file.sha256 && <span className="mono" title={file.sha256}>sha256 {file.sha256.slice(0, 12)}... <CopyButton text={file.sha256} label="copy sha256" /></span>}
-                  {file.has_content && <a className="btn sm" href={`/api/incidents/${id}/files/${file.id}/raw`} download>Download raw</a>}
+                  <span>modified <b className="mono">{fmtTime(file.mtime)}</b></span>
+                  <span title="atime">accessed <span className="mono">{fmtTime(file.atime)}</span></span>
+                  <span title="ctime">changed <span className="mono">{fmtTime(file.ctime)}</span></span>
+                  {file.sha256 && <span className="mono row" style={{ gap: 6 }} title={file.sha256}>sha256 {file.sha256.slice(0, 12)}... <CopyButton text={file.sha256} label="copy sha256" /></span>}
                 </div>
               </div>
 
               {file.content !== null ? (
                 <>
                   {file.truncated && <div className="banner" role="status">Only the first 5 MB are shown. Download the raw file for the rest.</div>}
-                  <CodeEditor file={file} dark={dark} />
+                  <div className="editor"><CodeEditor file={file} dark={dark} /></div>
                 </>
               ) : (
                 <div className="panel empty" role="status">
@@ -246,15 +257,22 @@ export default function SourcePage() {
                 {!reqs ? <Skeleton rows={2} /> : reqs.total === 0 ? <span className="muted">No logged request was resolved to this file.</span> : (
                   <>
                     <div className="row">
-                      <b>{reqs.total.toLocaleString("en-US")} requests</b>
+                      <b className="mono" style={{ fontSize: 15 }}>{reqs.total.toLocaleString("en-US")}</b> requests
                       <span className="muted mono">{fmtTime(reqs.first_seen)} to {fmtTime(reqs.last_seen)} UTC</span>
-                      <Link className="btn sm primary" href={discoverUrl(id, reqs.kql)}>Open in Discover</Link>
+                      <span className="spacer" />
+                      <Link className="btn sm primary" href={discoverUrl(id, reqs.kql)}>Open in Discover<Icon name="arrowRight" size={12} /></Link>
                     </div>
-                    <div className="row" style={{ marginTop: 6 }}>
-                      {reqs.statuses.map((s) => <span key={String(s.status)} className="mono">{s.status ?? "-"}: {s.count}</span>)}
+                    <div className="row mono" style={{ marginTop: 8, fontSize: 12 }}>
+                      {reqs.statuses.map((s) => <span key={String(s.status)}><span className={`chip ${statusClass(s.status)}`}>{s.status ?? "-"}</span> <span className="muted">{s.count.toLocaleString("en-US")}</span></span>)}
                     </div>
-                    <div className="muted" style={{ marginTop: 6 }}>Top source IPs</div>
-                    <div className="mono">{reqs.top_ips.map((i) => <div key={i.value}>{i.value} <span className="muted">{i.count}</span></div>)}</div>
+                    <h3 className="muted" style={{ margin: "12px 0 4px", fontSize: 11, textTransform: "uppercase", letterSpacing: "0.06em" }}>Top source IPs</h3>
+                    <div className="bars" style={{ maxWidth: 420 }}>
+                      {reqs.top_ips.map((i) => (
+                        <div key={i.value} className="val" style={{ "--p": `${(i.count / reqs.total) * 100}%` } as CSSProperties}>
+                          <span className="v">{i.value}</span><span className="c">{i.count.toLocaleString("en-US")}</span>
+                        </div>
+                      ))}
+                    </div>
                   </>
                 )}
               </div>

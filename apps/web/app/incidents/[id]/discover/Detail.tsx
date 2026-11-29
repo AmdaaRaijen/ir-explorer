@@ -3,6 +3,7 @@ import type { ContextResult, EventRow } from "@ir/shared";
 import { base64Decode, hexDecode, urlDecode } from "@ir/shared";
 import { useEffect, useRef, useState } from "react";
 import { CopyButton, Skeleton } from "../../../components/Bits";
+import Icon from "../../../components/Icon";
 import { api } from "../../../lib/api";
 import CodeLink from "./CodeLink";
 import { fmtTime, isInternal, tzName } from "./util";
@@ -82,9 +83,12 @@ export default function EventDetail({ incident, id, tz }: { incident: string; id
 
   return (
     <div className="detail" onClick={(e) => e.stopPropagation()}>
-      <div className="muted" style={{ marginBottom: 6 }}>
-        <b className="mono" style={{ color: "var(--text)" }}>{d.host?.hostname ?? "?"}</b> : <span className="mono">{d.file?.path ?? "?"}</span> : line <span className="mono">{d.line_no}</span>
-        {" "}<a href={`/incidents/${incident}/events/${id}${tz ? `?tz=${encodeURIComponent(tz)}` : ""}`} target="_blank" rel="noopener">permalink</a>
+      <div className="where">
+        <Icon name="server" /><b className="mono" style={{ color: "var(--text)" }}>{d.host?.hostname ?? "?"}</b>
+        <Icon name="file" /><span className="mono">{d.file?.path ?? "?"}</span>
+        <span>line <span className="mono" style={{ color: "var(--text)" }}>{d.line_no}</span></span>
+        <span className="spacer" />
+        <a className="btn sm ghost" href={`/incidents/${incident}/events/${id}${tz ? `?tz=${encodeURIComponent(tz)}` : ""}`} target="_blank" rel="noopener"><Icon name="link" size={12} />Permalink</a>
       </div>
       <div className="dtabs" role="tablist">
         {TABS.map((t) => (

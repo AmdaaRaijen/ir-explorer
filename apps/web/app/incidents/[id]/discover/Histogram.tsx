@@ -62,7 +62,7 @@ export default function Histogram({ data, tz, log, loading, onRange }: {
     c.setOption(
       {
         animation: false,
-        textStyle: { color: text, fontFamily: "system-ui, sans-serif" },
+        textStyle: { color: text, fontFamily: css("--mono"), fontSize: 11 },
         toolbox: { show: false }, // keeps the brush toolbar icons hidden; drag-select is activated programmatically
         grid: { left: 48, right: 10, top: 8, bottom: 24 },
         tooltip: {
@@ -77,10 +77,13 @@ export default function Histogram({ data, tz, log, loading, onRange }: {
         xAxis: { type: "category", data: b.map((x) => label(x.t)), axisLine: { lineStyle: { color: line } }, axisLabel: { hideOverlap: true, color: text } },
         yAxis: {
           type: log ? "log" : "value", min: log ? 1 : 0, minInterval: 1,
-          splitLine: { lineStyle: { color: line } }, axisLabel: { color: text },
+          splitLine: { lineStyle: { color: line, type: "dashed" } }, axisLabel: { color: text },
         },
         // log axes cannot draw 0: empty buckets become gaps
-        series: [{ type: "bar", data: b.map((x) => (log && x.count === 0 ? null : x.count)), barCategoryGap: "15%", itemStyle: { color: accent } }],
+        series: [{
+          type: "bar", data: b.map((x) => (log && x.count === 0 ? null : x.count)), barCategoryGap: "20%",
+          itemStyle: { color: accent, borderRadius: [2, 2, 0, 0] }, emphasis: { itemStyle: { color: css("--text") } },
+        }],
       },
       true,
     );

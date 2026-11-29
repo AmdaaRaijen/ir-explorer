@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { ApiDown, Badge, Skeleton } from "../../components/Bits";
+import Icon from "../../components/Icon";
 import { api } from "../../lib/api";
 import { sourceUrl } from "../../lib/links";
 import Acquisition from "./Acquisition";
@@ -43,23 +44,42 @@ export default function IncidentPage() {
   if (!inc) return <main>{down ? <ApiDown onRetry={load} /> : <Skeleton />}</main>;
   return (
     <main>
-      <h1>{inc.name}</h1>
+      <div className="pagehead">
+        <h1>{inc.name}</h1>
+        <span className="sub">{id}</span>
+        <span className="spacer" />
+        <Link className="btn primary" href={`/incidents/${id}/discover`}>Open Discover<Icon name="arrowRight" /></Link>
+      </div>
       {down && <ApiDown onRetry={load} />}
-      <p><Link className="btn primary" href={`/incidents/${id}/discover`}>Open Discover</Link></p>
+
+      <div className="stats">
+        <div className="stat"><div className="l">Hosts</div><div className="v">{num(inc.hosts.length)}</div></div>
+        <div className="stat"><div className="l">Acquisitions</div><div className="v">{num(inc.acquisitions.length)}</div></div>
+        <div className="stat"><div className="l">Files</div><div className="v">{num(inc.acquisitions.reduce((s, a) => s + a.files, 0))}</div></div>
+        <div className="stat"><div className="l">Events</div><div className="v">{num(inc.hosts.reduce((s, h) => s + h.events, 0))}</div></div>
+        <div className="stat"><div className="l">Virtual hosts</div><div className="v">{num(vhosts.length)}</div></div>
+      </div>
 
       <Acquisition inc={inc} />
 
       <h2>Hosts</h2>
-      <div className="cards">
-        {inc.hosts.map((h) => (
-          <div key={h.id} className="card">
-            <div className="name mono">{h.hostname}</div>
-            <div className="muted">{h.acquisitions} acquisitions</div>
-            <div className="muted">{num(h.events)} events</div>
-          </div>
-        ))}
-        {inc.hosts.length === 0 && <div className="muted">No hosts yet. Import an evidence folder below.</div>}
-      </div>
+      <table className="t">
+        <thead><tr><th>Host</th><th className="num">Acquisitions</th><th className="num">Events</th><th style={{ width: 1 }} /></tr></thead>
+        <tbody>
+          {inc.hosts.map((h) => (
+            <tr key={h.id}>
+              <td className="mono"><Icon name="server" className="ico muted" /> {h.hostname}</td>
+              <td className="num mono">{num(h.acquisitions)}</td>
+              <td className="num mono">{num(h.events)}</td>
+              <td style={{ whiteSpace: "nowrap" }}>
+                <Link className="btn sm ghost" href={`/incidents/${id}/discover?host=${encodeURIComponent(h.id)}`}><Icon name="search" size={12} />Events</Link>
+                <Link className="btn sm ghost" href={sourceUrl(id, h.id, "/")}><Icon name="code" size={12} />Source</Link>
+              </td>
+            </tr>
+          ))}
+          {inc.hosts.length === 0 && <tr><td colSpan={4} className="empty"><Icon name="server" size={24} />No hosts yet. Import an evidence folder below.</td></tr>}
+        </tbody>
+      </table>
 
       <h2>Acquisitions</h2>
       <table className="t">
@@ -77,7 +97,7 @@ export default function IncidentPage() {
 
       <h2>Virtual hosts</h2>
       <div className="row" style={{ marginBottom: 6 }}>
-        <button className="btn" onClick={rerunResolver} title="Re-parse the Apache config and resolve every request to a file again">Re-run resolver</button>
+        <button className="btn" onClick={rerunResolver} title="Re-parse the Apache config and resolve every request to a file again"><Icon name="refresh" />Re-run resolver</button>
         <small>Runs automatically after each import.</small>
       </div>
       <table className="t">
@@ -106,7 +126,7 @@ export default function IncidentPage() {
             <tr key={j.id}>
               <td className="mono">{j.created_at.slice(0, 19)}</td>
               <td>{j.kind}</td>
-              <td><Badge kind={statusKind(j.status)}>{j.status}</Badge></td>
+              <td><Badge kind={statusKind(j.status)}><span className={`dot${j.status === "running" ? " live" : ""}`} aria-hidden />{j.status}</Badge></td>
               <td>
                 <div className="progress" role="progressbar" aria-valuenow={j.progress} aria-valuemin={0} aria-valuemax={100}><div style={{ width: `${j.progress}%` }} /></div>
               </td>

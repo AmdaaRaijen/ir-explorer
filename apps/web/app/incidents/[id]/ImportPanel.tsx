@@ -2,6 +2,7 @@
 import type { Job } from "@ir/shared";
 import { useEffect, useRef, useState } from "react";
 import { Badge } from "../../components/Bits";
+import Icon from "../../components/Icon";
 import { api } from "../../lib/api";
 
 interface Preview {
@@ -50,7 +51,7 @@ function PreviewImport({ id, path, onImported }: { id: string; path: string; onI
           ))}
           {preview.artifacts.length === 0 && <p className="muted">No <code>&lt;HOST&gt;_&lt;timestamp&gt;_&lt;kind&gt;</code> folders found in this location.</p>}
           {preview.unmatched.length > 0 && <p className="muted">Not recognised (ignored): <span className="mono">{preview.unmatched.join(", ")}</span></p>}
-          <button className="btn primary" onClick={startImport} disabled={off.size === preview.artifacts.length}>Import selected</button>
+          <button className="btn primary" onClick={startImport} disabled={off.size === preview.artifacts.length}><Icon name="download" />Import selected</button>
         </div>
       )}
     </>
@@ -113,7 +114,7 @@ function UploadTab({ id, onImported }: { id: string; onImported: () => void }) {
     <div>
       <div className="row">
         <input type="file" accept=".tar.gz,.tgz,.tar" aria-label="Acquisition archive" onChange={(e) => pick(e.target.files?.[0] ?? null)} />
-        <button className="btn primary" onClick={upload} disabled={!file || !!msg || phase === "uploading" || phase === "extracting"}>Upload</button>
+        <button className="btn primary" onClick={upload} disabled={!file || !!msg || phase === "uploading" || phase === "extracting"}><Icon name="upload" />Upload</button>
       </div>
       <p className="muted" style={{ margin: "6px 0" }}>The <code>.tar.gz</code> produced by the acquisition script. It is kept as received and extracted on the server.</p>
       {phase === "uploading" && file && (
@@ -122,7 +123,7 @@ function UploadTab({ id, onImported }: { id: string; onImported: () => void }) {
           <span className="mono">{pct}% ({fmtMB(sent)} / {fmtMB(file.size)})</span>
         </div>
       )}
-      {phase === "extracting" && <div className="row"><Badge kind="info">{job?.status ?? "queued"}</Badge> Extracting on the server...</div>}
+      {phase === "extracting" && <div className="row"><Badge kind="info"><span className="dot live" aria-hidden />{job?.status ?? "queued"}</Badge> Extracting on the server...</div>}
       {phase === "ready" && <div className="row"><Badge kind="ok">extracted</Badge> Review the folders below and import them.</div>}
       {msg && <div className="err-text" role="alert">{msg}</div>}
       {job?.log && <details style={{ marginTop: 4 }}><summary>extraction log</summary><pre className="raw">{job.log}</pre></details>}
@@ -138,7 +139,7 @@ function PathTab({ id, onImported }: { id: string; onImported: () => void }) {
     <div>
       <form onSubmit={(e) => { e.preventDefault(); setSubmitted(path); }} className="row">
         <input className="input mono" value={path} onChange={(e) => setPath(e.target.value)} placeholder="Absolute folder path on the server" aria-label="Evidence folder path" size={64} required />
-        <button className="btn">Preview</button>
+        <button className="btn"><Icon name="search" />Preview</button>
       </form>
       <p className="muted" style={{ margin: "6px 0" }}>A folder on the IR server that holds the <code>&lt;HOST&gt;_&lt;timestamp&gt;_&lt;kind&gt;</code> folders. It must be inside <code>IR_IMPORT_ROOTS</code>.</p>
       {submitted && <PreviewImport id={id} path={submitted} onImported={onImported} />}
