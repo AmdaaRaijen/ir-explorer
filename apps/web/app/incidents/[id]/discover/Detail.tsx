@@ -6,22 +6,35 @@ import { CopyButton, Skeleton } from "../../../components/Bits";
 import Icon from "../../../components/Icon";
 import { api } from "../../../lib/api";
 import CodeLink from "./CodeLink";
-import { fmtTime, isInternal, tzName } from "./util";
+import { fmtTime, hasTerm, isInternal, toggleTerm, tzName } from "./util";
 
 type Detail = EventRow & { host: { hostname: string } | null; file: { path: string } | null };
 type Tab = "Fields" | "Context" | "Raw" | "Decode";
+/** Discover's table columns and query, so a field can be toggled as a column or as a filter (absent on the permalink page) */
+export type DetailActions = { cols: string[]; toggleCol: (field: string) => void; q: string; setQ: (q: string) => void };
 const TABS: Tab[] = ["Fields", "Context", "Raw", "Decode"];
 
 // Every value below comes from a log and is hostile: it is only ever rendered as React text nodes (never as HTML).
 
-function KV({ k, v, tz }: { k: string; v: string | number; tz: string }) {
+function KV({ k, v, tz, act }: { k: string; v: string | number; tz: string; act?: DetailActions }) {
   const s = String(v);
+  // @timestamp is always the first column, and an exact instant is no useful filter
+  const col = act && k !== "@timestamp" && act.cols.includes(k);
+  const filt = act && k !== "@timestamp" && hasTerm(act.q, k, s);
   return (
-    <>
+    <div className="kvrow">
+      <span className="acts">
+        {act && k !== "@timestamp" && <>
+          <button type="button" className="btn sm icon ghost" aria-pressed={filt} title={filt ? "Remove this filter" : `Filter for ${k}: this value`}
+            aria-label={`${filt ? "Remove filter" : "Filter for"} ${k}`} onClick={() => act.setQ(toggleTerm(act.q, k, s))}><Icon name="filter" size={12} /></button>
+          <button type="button" className="btn sm icon ghost" aria-pressed={col} title={col ? "Remove column" : "Show as column"}
+            aria-label={`${col ? "Remove" : "Add"} column ${k}`} onClick={() => act.toggleCol(k)}><Icon name="columns" size={12} /></button>
+        </>}
+      </span>
       <div className="k">{k}</div>
       <div className="v">{k === "@timestamp" ? `${s}  (${fmtTime(s, tz)} ${tzName(tz)})` : s}</div>
-      <CopyButton text={s} />
-    </>
+      <span className="cp"><CopyButton text={s} /></span>
+    </div>
   );
 }
 
@@ -58,7 +71,7 @@ function DecodeTools({ detail }: { detail: Detail }) {
   );
 }
 
-export default function EventDetail({ incident, id, tz }: { incident: string; id: string; tz: string }) {
+export default function EventDetail({ incident, id, tz, act }: { incident: string; id: string; tz: string; act?: DetailActions }) {
   const [d, setD] = useState<Detail | null>(null);
   const [ctx, setCtx] = useState<ContextResult | null>(null);
   const [err, setErr] = useState("");
@@ -99,8 +112,8 @@ export default function EventDetail({ incident, id, tz }: { incident: string; id
       {tab === "Fields" && (
         <>
           <div className="kv">
-            {d["ir.code.method"] && <><div className="k">resolved to</div><div className="v"><CodeLink row={d} incident={incident} /></div><span /></>}
-            {main.map(([k, v]) => <KV key={k} k={k} v={v as string | number} tz={tz} />)}</div>
+            {d["ir.code.method"] && <div className="kvrow"><span /><div className="k">resolved to</div><div className="v"><CodeLink row={d} incident={incident} /></div><span /></div>}
+            {main.map(([k, v]) => <KV key={k} k={k} v={v as string | number} tz={tz} act={act} />)}</div>
           <details style={{ marginTop: 8 }}>
             <summary>Internal ({internal.length})</summary>
             <div className="kv" style={{ marginTop: 4 }}>{internal.map(([k, v]) => <KV key={k} k={k} v={v as string | number} tz={tz} />)}</div>

@@ -31,6 +31,16 @@ export function addTerm(q: string, field: string, value: string, negate: boolean
   return `${/\bor\b/i.test(q) ? `(${q})` : q} AND ${term}`;
 }
 
+/** field:"value" as an AND term of q: added when absent, removed when present (as one AND part, so the rest of q is kept as typed) */
+export function hasTerm(q: string, field: string, value: string) {
+  return q.split(" AND ").includes(`${field}:"${esc(value)}"`);
+}
+export function toggleTerm(q: string, field: string, value: string): string {
+  const term = `${field}:"${esc(value)}"`;
+  const parts = q.split(" AND ");
+  return parts.includes(term) ? parts.filter((p) => p !== term).join(" AND ") : addTerm(q, field, value, false);
+}
+
 /** fixed widths for narrow columns; others share the rest */
 export const COL_WIDTH: Record<string, number> = {
   "source.ip": 140, "http.request.method": 72, "http.response.status_code": 64, "http.response.body.bytes": 84, "ir.code.symbol": 250,

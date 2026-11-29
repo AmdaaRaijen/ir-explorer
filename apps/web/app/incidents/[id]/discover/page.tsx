@@ -101,7 +101,6 @@ function Discover() {
   useEffect(() => {
     if (!boot) return;
     const ac = new AbortController();
-    setOpen(null);
     setTopField(null);
     setTop(null);
     setLoading(true);
@@ -114,6 +113,8 @@ function Discover() {
       if (!s.ok) { setErr(s.err); setRows([]); setTotal(null); setNext(null); setHist(null); return; }
       setErr(null);
       setRows(s.data.rows);
+      // an open event stays open while it is still in the results (e.g. after filtering for one of its own values)
+      setOpen((o) => (o && s.data.rows.some((r) => String(r.id) === o) ? o : null));
       setTotal(s.data.total);
       setNext(s.data.next);
       setHist(h.ok ? h.data : null);
@@ -170,7 +171,42 @@ function Discover() {
   const cols = colsParam ? colsParam.split(",").filter((c) => c && c !== "-") : defaultCols(index, datasets);
   const setCols = (c: string[]) => setParams({ cols: c.length ? c.join(",") : "-" });
   const toggleCol = (name: string) => setCols(cols.includes(name) ? cols.filter((c) => c !== name) : [...cols, name]);
+  /** put column `name` right before (or after) column `target` */
+  const moveCol = (name: string, target: string, after: boolean) => {
+    if (name === target) return;
+    const rest = cols.filter((c) => c !== name);
+    rest.splice(rest.indexOf(target) + (after ? 1 : 0), 0, name);
+    setCols(rest);
+  };
+  // drag & drop of the selected fields in the sidebar: which one is dragged, and where it would land
+  const [dragCol, setDragCol] = useState<string | null>(null);
+  const [dropAt, setDropAt] = useState<{ name: string; after: boolean } | null>(null);
   const typeOf = useMemo(() => new Map(fields.map((f) => [f.name, f.type])), [fields]);
+
+  // column widths the analyst dragged, per field, kept in this browser
+  const [colW, setColW] = useState<Record<string, number>>({});
+  useEffect(() => { try { setColW(JSON.parse(localStorage.getItem("ir-colw") ?? "{}")); } catch { /* bad value: defaults */ } }, []);
+  const saveColW = (w: Record<string, number>) => { setColW(w); localStorage.setItem("ir-colw", JSON.stringify(w)); };
+  const widthOf = (c: string): number | undefined => colW[c] ?? COL_WIDTH[c];
+  // the last column without a width (message, url.decoded, ...) takes the rest of the table; else the last column
+  const flex = [...cols].reverse().find((c) => widthOf(c) === undefined) ?? cols[cols.length - 1];
+  const thRefs = useRef(new Map<string, HTMLTableCellElement>());
+  // drag the right edge of column i; on the flex column that edge belongs to its right neighbour, which shrinks as the flex one grows
+  const startResize = (e: React.PointerEvent, i: number) => {
+    e.preventDefault();
+    const target = cols[i] === flex ? cols[i + 1] : cols[i];
+    const sign = cols[i] === flex ? -1 : 1;
+    const start = thRefs.current.get(target)?.getBoundingClientRect().width ?? 200;
+    // a column grows only out of the flex column's space, which keeps at least 120px
+    const max = start + Math.max(0, (thRefs.current.get(flex)?.getBoundingClientRect().width ?? 0) - 120);
+    const x0 = e.clientX;
+    let w = colW;
+    const move = (m: PointerEvent) => { w = { ...colW, [target]: Math.round(Math.min(max, Math.max(60, start + sign * (m.clientX - x0)))) }; setColW(w); };
+    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); saveColW(w); };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+  const resetWidth = (i: number) => { const target = cols[i] === flex ? cols[i + 1] : cols[i]; const { [target]: _, ...rest } = colW; saveColW(rest); };
 
   const { selected, available, empty } = useMemo(() => {
     const f = fieldFilter.trim().toLowerCase();
@@ -186,11 +222,27 @@ function Discover() {
   const down = !!err?.down;
 
   // render functions, not components: a component defined here would remount (and lose focus) on every render
-  const fieldRow = (f: Field) => {
+  const fieldRow = (f: Field, sel = false) => {
     const on = cols.includes(f.name);
+    const drop = sel && dragCol && dragCol !== f.name && dropAt?.name === f.name ? (dropAt.after ? " drop-after" : " drop-before") : "";
+    // only the selected fields (= table columns) can be dragged to reorder
+    const dnd = sel ? {
+      draggable: true,
+      onDragStart: (e: React.DragEvent) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", f.name); setDragCol(f.name); },
+      onDragOver: (e: React.DragEvent) => {
+        if (!dragCol) return;
+        e.preventDefault();
+        const r = e.currentTarget.getBoundingClientRect();
+        const after = e.clientY > r.top + r.height / 2;
+        if (dropAt?.name !== f.name || dropAt.after !== after) setDropAt({ name: f.name, after });
+      },
+      onDrop: (e: React.DragEvent) => { e.preventDefault(); if (dragCol && dropAt) moveCol(dragCol, dropAt.name, dropAt.after); setDragCol(null); setDropAt(null); },
+      onDragEnd: () => { setDragCol(null); setDropAt(null); },
+      title: "Drag to reorder the columns",
+    } : {};
     return (
       <div key={f.name}>
-        <div className="fieldrow">
+        <div className={`fieldrow${dragCol === f.name ? " dragging" : ""}${drop}`} {...dnd}>
           <span className={`ty${f.type === "int" || f.type === "bigint" ? " num" : f.type === "timestamp" ? " time" : ""}`} title={f.type} aria-hidden>{f.type === "timestamp" ? <Icon name="clock" size={11} /> : f.type === "text" ? "t" : "#"}</span>
           <button className="field" aria-expanded={topField === f.name} onClick={() => toggleTop(f.name)} title={`${f.type}, ${f.count.toLocaleString("en-US")} events with a value`}>{f.name}</button>
           <button className="btn sm icon colbtn" aria-pressed={on} aria-label={`${on ? "Remove" : "Add"} column ${f.name}`} title={on ? "Remove column" : "Add column"} onClick={() => toggleCol(f.name)}><Icon name={on ? "x" : "plus"} size={12} /></button>
@@ -225,7 +277,7 @@ function Discover() {
     const t = typeOf.get(name);
     if (t === "bigint") return <td key={name} className="right">{Number(v).toLocaleString("en-US")}</td>;
     if (t === "int") return <td key={name} className="right">{String(v)}</td>;
-    return <td key={name} title={String(v)}>{String(v)}</td>;
+    return <td key={name} title={String(v)}><div className="clamp">{String(v)}</div></td>;
   };
 
   return (
@@ -289,15 +341,15 @@ function Discover() {
         <aside className="side" aria-label="Fields">
           <input className="input" value={fieldFilter} onChange={(e) => setFieldFilter(e.target.value)} placeholder="Filter fields" aria-label="Filter fields" />
           <h3>Selected fields <span className="n">{selected.length}</span><span className="spacer" />{colsParam && <button className="btn sm ghost" onClick={() => setParams({ cols: "" })} title="Back to the default columns of this index">Reset</button>}</h3>
-          {selected.map(fieldRow)}
+          {selected.map((f) => fieldRow(f, true))}
           {selected.length === 0 && <small>None: the table shows only the time</small>}
           <h3>Available fields <span className="n">{available.length}</span></h3>
-          {available.map(fieldRow)}
+          {available.map((f) => fieldRow(f))}
           {available.length === 0 && <small>No matching fields</small>}
           {empty.length > 0 && (
             <details style={{ marginTop: 8 }}>
               <summary className="muted">Empty in this index ({empty.length})</summary>
-              {empty.map(fieldRow)}
+              {empty.map((f) => fieldRow(f))}
             </details>
           )}
         </aside>
@@ -310,8 +362,7 @@ function Discover() {
           <table className="dt" style={{ opacity: loading && rows.length ? 0.6 : 1 }}>
             <colgroup>
               <col style={{ width: 190 }} />
-              {/* the last column takes the rest of the width */}
-              {cols.map((c, i) => <col key={c} style={i < cols.length - 1 ? { width: COL_WIDTH[c] ?? 200 } : undefined} />)}
+              {cols.map((c) => <col key={c} style={c === flex ? undefined : { width: widthOf(c) ?? 200 }} />)}
             </colgroup>
             <thead>
               <tr>
@@ -320,9 +371,13 @@ function Discover() {
                     Time ({tzName(tz)}) <Icon name={asc ? "arrowUp" : "arrowDown"} size={12} />
                   </button>
                 </th>
-                {cols.map((c) => (
-                  <th key={c} className={typeOf.get(c) === "int" || typeOf.get(c) === "bigint" ? "right" : undefined}>
-                    <span className="th-col">{c}<button className="th-x" aria-label={`Remove column ${c}`} title="Remove column" onClick={() => toggleCol(c)}><Icon name="x" size={12} /></button></span>
+                {cols.map((c, i) => (
+                  <th key={c} ref={(el) => { if (el) thRefs.current.set(c, el); else thRefs.current.delete(c); }} className={typeOf.get(c) === "int" || typeOf.get(c) === "bigint" ? "right" : undefined}>
+                    <span className="th-col">{c}
+                      {i > 0 && <button className="th-x" aria-label={`Move column ${c} left`} title="Move left" onClick={() => moveCol(c, cols[i - 1], false)}><Icon name="chevronLeft" size={12} /></button>}
+                      {i < cols.length - 1 && <button className="th-x" aria-label={`Move column ${c} right`} title="Move right" onClick={() => moveCol(c, cols[i + 1], true)}><Icon name="chevronRight" size={12} /></button>}
+                      <button className="th-x" aria-label={`Remove column ${c}`} title="Remove column" onClick={() => toggleCol(c)}><Icon name="x" size={12} /></button></span>
+                    {i < cols.length - 1 && <span className="th-resize" role="separator" aria-orientation="vertical" title="Drag to resize, double-click to reset" onPointerDown={(e) => startResize(e, i)} onDoubleClick={() => resetWidth(i)} />}
                   </th>
                 ))}
               </tr>
@@ -338,7 +393,7 @@ function Discover() {
                       <td className="ts">{fmtTime(r["@timestamp"], tz)}</td>
                       {cols.map((c) => cell(c, r))}
                     </tr>
-                    {open === rid && <tr><td colSpan={cols.length + 1} style={{ padding: 0 }}><EventDetail incident={id} id={rid} tz={tz} /></td></tr>}
+                    {open === rid && <tr><td colSpan={cols.length + 1} style={{ padding: 0 }}><EventDetail incident={id} id={rid} tz={tz} act={{ cols, toggleCol, q, setQ: (v) => setParams({ q: v }) }} /></td></tr>}
                   </Fragment>
                 );
               })}

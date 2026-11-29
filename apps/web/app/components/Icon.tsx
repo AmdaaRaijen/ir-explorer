@@ -19,11 +19,14 @@ const PATHS = {
   file: "M9 1.5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V5.5L9 1.5ZM9 1.5v4h4",
   folder: "M1.5 4a1 1 0 0 1 1-1h3.6l1.5 1.5h5.9a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1Z",
   chevronRight: "M6 3.5 10.5 8 6 12.5",
+  chevronLeft: "M10 3.5 5.5 8 10 12.5",
   chevronDown: "M3.5 6 8 10.5 12.5 6",
   arrowRight: "M3 8h10M9 4l4 4-4 4",
   refresh: "M13.5 8A5.5 5.5 0 1 1 11.9 4.1M13.5 2v3.5H10",
   upload: "M8 10.5V2M4.5 5.5 8 2l3.5 3.5M2.5 13.5h11",
   code: "M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5",
+  filter: "M2 3h12l-4.5 5.5V13l-3 1.5v-6Z",
+  columns: "M2.5 2.5h11v11h-11zM6.5 2.5v11M10 2.5v11",
 } as const;
 
 export type IconName = keyof typeof PATHS;

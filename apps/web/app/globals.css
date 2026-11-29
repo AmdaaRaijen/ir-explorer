@@ -211,6 +211,10 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .side .fieldrow { display: flex; align-items: center; gap: 4px; border-radius: 4px; transition: background-color 120ms var(--ease); }
 .side .fieldrow:hover, .side .fieldrow:has(.field[aria-expanded="true"]) { background: var(--surface-2); }
 .side .fieldrow .field { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side .fieldrow[draggable="true"] { cursor: grab; }
+.side .fieldrow.dragging { opacity: 0.45; }
+.side .fieldrow.drop-before { box-shadow: inset 0 2px var(--accent); }
+.side .fieldrow.drop-after { box-shadow: inset 0 -2px var(--accent); }
 .side .colbtn { flex: none; opacity: 0; border-color: transparent; background: transparent; }
 .side .fieldrow:hover .colbtn, .side .colbtn:focus-visible, .side .colbtn[aria-pressed="true"] { opacity: 1; }
 .side .colbtn[aria-pressed="true"] { color: var(--accent); }
@@ -239,7 +243,11 @@ table.dt th .th-col { display: inline-flex; align-items: center; gap: 4px; max-w
 table.dt th .th-x { display: inline-grid; place-items: center; background: none; border: 0; padding: 0 2px; color: var(--muted); cursor: pointer; font: inherit; opacity: 0; }
 table.dt th:hover .th-x, table.dt th .th-x:focus-visible { opacity: 1; }
 table.dt th .th-x:hover { color: var(--text); }
-table.dt td { padding: 4px 10px; height: 28px; border-bottom: 1px solid var(--border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+table.dt td { padding: 4px 10px; height: 28px; vertical-align: top; border-bottom: 1px solid var(--border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* long text wraps, at most 3 lines, then "..."; the full value is in the cell title and the expanded row */
+table.dt td .clamp { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
+table.dt th .th-resize { position: absolute; top: 0; right: -3px; width: 6px; height: 100%; cursor: col-resize; z-index: 1; touch-action: none; }
+table.dt th .th-resize:hover, table.dt th .th-resize:active { background: color-mix(in srgb, var(--accent) 45%, transparent); }
 table.dt tbody tr:last-child td { border-bottom: 0; }
 table.dt tr.ev { cursor: pointer; }
 table.dt tr.ev td { transition: background-color 100ms var(--ease); }
@@ -267,9 +275,16 @@ table.dt tr.ev:hover td.ts, table.dt tr.ev[aria-expanded="true"] td.ts { color: 
 .dtabs button { background: none; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; color: var(--muted); font: inherit; font-size: 13px; padding: 5px 12px; cursor: pointer; }
 .dtabs button:hover { color: var(--text); }
 .dtabs button[aria-selected="true"] { color: var(--text); font-weight: 500; border-bottom-color: var(--accent); }
-.kv { display: grid; grid-template-columns: 220px minmax(0, 1fr) auto; gap: 3px 12px; align-items: baseline; font-family: var(--mono); font-size: 12.5px; }
+.kv { font-family: var(--mono); font-size: 12.5px; }
+/* one row per field: its buttons sit left of the label; a faint zebra and hover show which row a button belongs to */
+.kv .kvrow { display: grid; grid-template-columns: 50px 220px minmax(0, 1fr) 64px; gap: 12px; align-items: baseline; padding: 2px 6px; border-radius: 4px; }
+.kv .kvrow:nth-child(even) { background: color-mix(in srgb, var(--text) 3.5%, transparent); }
+.kv .kvrow:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .kv .k { color: var(--muted); overflow-wrap: anywhere; }
 .kv .v { overflow-wrap: anywhere; white-space: pre-wrap; }
+.kv .acts { display: flex; gap: 2px; }
+.kv .cp { justify-self: end; }
+.kv .acts .icon[aria-pressed="true"] { color: var(--accent); }
 .ctx { font: 12px/1.6 var(--mono); max-height: 320px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); }
 .ctx .ln { display: flex; }
 .ctx .ln .no { flex: none; width: 56px; text-align: right; padding-right: 10px; color: var(--muted); user-select: none; border-right: 1px solid var(--border); margin-right: 8px; }
