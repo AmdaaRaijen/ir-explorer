@@ -243,7 +243,12 @@ function Discover() {
         <button className="btn primary">Search</button>
       </form>
       <div className="hint">
-        index <code>{index || "*"}</code>: {matched.length ? matched.map((i) => i.name).join(", ") : "no dataset matches"} &middot; e.g. <code>{HINT}</code> &middot; press <kbd>/</kbd> to focus
+        index <code>{index || "*"}</code>:{" "}
+        {matched.length === 0 ? "no dataset matches" : (
+          <span title={matched.map((i) => i.name).join("\n")}>
+            {matched.slice(0, 3).map((i) => i.name).join(", ")}{matched.length > 3 && `, +${matched.length - 3} more`}
+          </span>
+        )} &middot; e.g. <code>{HINT}</code> &middot; press <kbd>/</kbd> to focus
       </div>
       {err && !down && <div className="qerr" role="alert">{caret ?? err.error}</div>}
       {down && <ApiDown onRetry={() => setTick((n) => n + 1)} />}
