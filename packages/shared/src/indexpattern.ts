@@ -19,8 +19,11 @@ const SYSTEM = ["host.hostname", "process.name", "event.action", "event.outcome"
 /** table columns when the user has not picked any: by dataset family when the index holds one family, else dataset + message */
 const DEFAULT_COLS: [RegExp, string[]][] = [
   [/\.access$/, WEB],
+  [/^mysql\./, ["log.level", "event.action", "user.name", "source.ip", "message"]],
   [/\.error$/, ["log.level", "source.ip", "ir.code.symbol", "message"]],
+  [/^system\.package$/, ["event.action", "package.name", "package.version", "package.architecture"]],
   [/^system\./, SYSTEM],
+  [/^other\./, ["event.dataset", "log.level", "process.name", "message"]],
   [/^auditd\./, ["event.action", "process.name", "user.name", "source.ip", "event.outcome", "message"]],
 ];
 export function defaultCols(index: string, datasets: string[]): string[] {

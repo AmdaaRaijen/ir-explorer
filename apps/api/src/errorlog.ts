@@ -6,7 +6,8 @@ export const isErrorLogPath = (p: string) => LOG_PATH.test(p) && !/\.(tar|sha256
 
 // RE2, no lookarounds. Every line is tried against all three: PHP-FPM and mod_php messages end up in either file.
 // Apache 2.2/2.4: [Wed Oct 11 14:32:52.123456 2023] [core:error] [pid 12:tid 34] [client 192.0.2.1:5678] AH00126: msg
-const APACHE = String.raw`^\[(\w{3} \w{3} +\d{1,2} \d{2}:\d{2}:\d{2}(?:\.\d+)? \d{4})\] \[(?:[\w-]+:)?(\w+)\](?: \[pid (\d+)(?::tid \d+)?\])?(?: \[client ([^\]]+)\])? ?(.*)$`;
+// mod_php 2.4 writes an empty module: [:error]
+const APACHE = String.raw`^\[(\w{3} \w{3} +\d{1,2} \d{2}:\d{2}:\d{2}(?:\.\d+)? \d{4})\] \[(?:[\w-]*:)?(\w+)\](?: \[pid (\d+)(?::tid \d+)?\])?(?: \[client ([^\]]+)\])? ?(.*)$`;
 // nginx: 2023/10/11 14:32:52 [error] 12#0: *5 msg, client: 192.0.2.1, server: x, request: "GET / HTTP/1.1"
 const NGINX = String.raw`^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) \[(\w+)\] (\d+)#\d+: (.*)$`;
 // PHP error_log: [11-Oct-2023 14:32:52 UTC] PHP Warning:  msg

@@ -10,6 +10,7 @@ export const FIELDS: Record<string, FieldType> = {
   "ir.vhost_id": "text", "ir.code.file_id": "text", "ir.code.line": "int", "ir.code.symbol": "text", "ir.code.method": "text",
   "log.level": "text", "process.pid": "int", "log.origin.file.name": "text", "log.origin.file.line": "int",
   "host.hostname": "text", "process.name": "text", "event.action": "text", "event.outcome": "text",
+  "package.name": "text", "package.version": "text", "package.architecture": "text",
 };
 
 export const ALIASES: Record<string, string> = {

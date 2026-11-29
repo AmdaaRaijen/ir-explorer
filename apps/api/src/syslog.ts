@@ -14,6 +14,26 @@ const MONTHS = `['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','No
 const ACCOUNT_TOOLS = `['useradd','userdel','usermod','groupadd','groupdel','passwd','chpasswd','chage']`;
 
 /**
+ * Lines with a month name but no year (BSD syslog, yum.log, ...): CTEs m1..m3 over `src` (rows where `where`, month name in `mon`) give each
+ * line `later` = Dec -> Jan wraps after it and `lastmon` = the file's last month. `wrapYear` then counts the year back from the reference
+ * year/month (the file's mtime, as SQL expressions): a file whose last line is in a later month than its mtime ended last year.
+ */
+export const wrapCtes = (src: string, mon: string, where: string) => `
+     m1 AS (SELECT line_no, list_position(${MONTHS}, ${mon}) AS mon FROM ${src} WHERE ${where}),
+     m2 AS (SELECT line_no, mon, CASE WHEN mon < lag(mon) OVER (ORDER BY line_no) THEN 1 ELSE 0 END AS wrap FROM m1),
+     m3 AS (SELECT line_no, sum(wrap) OVER () - sum(wrap) OVER (ORDER BY line_no ROWS UNBOUNDED PRECEDING) AS later,
+              last_value(mon) OVER (ORDER BY line_no ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS lastmon FROM m2)`;
+export const wrapYear = (year: string, month: string) => `CAST(${year} - (CASE WHEN lastmon > ${month} THEN 1 ELSE 0 END) - later AS VARCHAR)`;
+export const isMonth = (e: string) => `list_position(${MONTHS}, ${e}) > 0`;
+
+/** the reference year/month for yearless lines: the file's mtime (server time from the listing when there is one) in host local time */
+export function localMonth(mtime: string, offset: string) {
+  const [sign, hh, mm] = [offset[0] === "-" ? -1 : 1, Number(offset.slice(1, 3)), Number(offset.slice(4, 6))];
+  const local = new Date(Date.parse(mtime) + sign * (hh * 60 + mm) * 60_000);
+  return { year: local.getUTCFullYear(), month: local.getUTCMonth() + 1 };
+}
+
+/**
  * syslog files (messages, secure/auth.log, cron, maillog, ...) into system.auth / system.syslog events with host.hostname, process.name/pid,
  * and for logins, sudo, su and account changes: event.action, event.outcome, user.name, source.ip.
  * BSD lines have no year and no offset: the year is counted back from `ref` (the file's mtime, as local year/month) across every Dec -> Jan
@@ -32,10 +52,7 @@ export async function ingestSyslog(c: DuckDBConnection, f: LogRef, offset: strin
          regexp_extract(message, '${ISO}', ['ts','host','prog','pid','msg']) AS i, regexp_matches(message, '${ISO}') AS is_i
        FROM stage_lines),
      -- year per BSD line: wraps (month going down) after this line, counted back from the reference year
-     m1 AS (SELECT line_no, list_position(${MONTHS}, b.mon) AS mon FROM x WHERE is_b AND NOT is_i),
-     m2 AS (SELECT line_no, mon, CASE WHEN mon < lag(mon) OVER (ORDER BY line_no) THEN 1 ELSE 0 END AS wrap FROM m1),
-     m3 AS (SELECT line_no, sum(wrap) OVER () - sum(wrap) OVER (ORDER BY line_no ROWS UNBOUNDED PRECEDING) AS later,
-              last_value(mon) OVER (ORDER BY line_no ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS lastmon FROM m2),
+     ${wrapCtes("x", "b.mon", "is_b AND NOT is_i")},
      y AS (
        SELECT x.*, m3.later, m3.lastmon,
          CASE WHEN is_i THEN i.prog WHEN is_b THEN b.prog END AS prog,
@@ -60,7 +77,7 @@ export async function ingestSyslog(c: DuckDBConnection, f: LogRef, offset: strin
        FROM z)
      SELECT left(sha1($1 || '|' || $2 || '|' || line_no), 32), $3, $1, $4, line_no,
        CASE WHEN is_i THEN TRY_CAST(i.ts AS TIMESTAMPTZ)
-            WHEN is_b THEN CAST(strftime(try_strptime(CAST($6 - (CASE WHEN lastmon > $7 THEN 1 ELSE 0 END) - later AS VARCHAR) || ' ' || b.mon || ' ' || b.day || ' ' || b.time,
+            WHEN is_b THEN CAST(strftime(try_strptime(${wrapYear("$6", "$7")} || ' ' || b.mon || ' ' || b.day || ' ' || b.time,
                                                       '%Y %b %d %H:%M:%S'), '%Y-%m-%d %H:%M:%S') || $5 AS TIMESTAMPTZ) END,
        CASE WHEN is_i OR is_b THEN '${dataset}' ELSE '${dataset}.unparsed' END,
        message,

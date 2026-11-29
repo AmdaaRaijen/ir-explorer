@@ -38,6 +38,11 @@ describe("error log parser", () => {
     expect(ev[4]).toMatchObject({ line_no: 5, ds: "apache.error.unparsed", ts: null, message: "Stack trace:", ofile: null });
   });
 
+  it("Apache 2.4 with an empty module ([:error], mod_php) is parsed, not unparsed", async () => {
+    const { ev } = await ingest("[Thu Jan 01 07:30:05.123456 2026] [:error] [pid 12345] [client 192.0.2.66:51234] PHP Warning:  x() in /var/www/a.php on line 3\n");
+    expect(ev[0]).toMatchObject({ ds: "apache.error", level: "error", pid: 12345, ip: "192.0.2.66", ofile: "/var/www/a.php", oline: 3 });
+  });
+
   it("nginx: level, pid, client from the message", async () => {
     const { ev } = await ingest(
       `2026/01/01 07:00:01 [error] 1234#0: *5 open() "/usr/share/nginx/html/x" failed (2: No such file or directory), client: 203.0.113.9, server: x.test, request: "GET /x HTTP/1.1"\n`,

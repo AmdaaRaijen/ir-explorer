@@ -7,7 +7,11 @@ import { catalogDb, hid, incidentDb, rows } from "./db.js";
 import { dedupeRotations, ingestAccessLog, isAccessLogPath } from "./access.js";
 import { ingestAudit, isAuditPath } from "./audit.js";
 import { ingestErrorLog, isErrorLogPath } from "./errorlog.js";
-import { ingestSyslog, isSyslogPath } from "./syslog.js";
+import { ingestLogin, isLoginPath } from "./login.js";
+import { ingestMysqlLog, isMysqlLogPath } from "./mysql.js";
+import { ingestOtherLog, isOtherLogPath, isTextFile } from "./otherlog.js";
+import { ingestPackageLog, isPackageLogPath } from "./package.js";
+import { ingestSyslog, isSyslogPath, localMonth } from "./syslog.js";
 import { parseListing, parseTimes, type ListingEntry } from "./listing.js";
 import { resolveIncident } from "./resolve.js";
 
@@ -159,7 +163,8 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
       SELECT id, host_id, acquisition_id, path, stored_path, type, CAST(size AS BIGINT), mode, owner, "group", link_target, CAST(mtime AS TIMESTAMPTZ), sha256,
              CAST(atime AS TIMESTAMPTZ), CAST(ctime AS TIMESTAMPTZ) FROM stage_files`);
 
-    const isLog = (p: string) => isAccessLogPath(p) || isErrorLogPath(p) || isSyslogPath(p) || isAuditPath(p);
+    // every file under /var/log is a log: the specific parsers first, the generic one for the rest (see ingest below)
+    const isLog = (p: string) => isAccessLogPath(p) || isErrorLogPath(p) || isOtherLogPath(p);
     const logFiles = new Map(files.filter((f) => f.type === "f" && f.stored_path && isLog(f.path)).map((f) => [f.path, f]));
     const { keep, skipped } = dedupeRotations([...logFiles.keys()]);
     for (const p of skipped) log(`skip ${a.host}:${p} (plain rotation of the same log exists)`);
@@ -182,6 +187,10 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
         log(`${a.host}:${p} ${await (isAuditPath(p) ? ingestAudit(c, ref) : ingestAccessLog(c, ref))} lines`);
         continue;
       }
+      if (isLoginPath(p)) {
+        log(`${a.host}:${p} ${await ingestLogin(c, ref)} records`);
+        continue;
+      }
       if (offset === undefined) {
         offset = (await hostOffset(c, hostId)) ?? "+00:00";
         log(`${a.host}: local log times read as UTC${offset}${offset === "+00:00" ? " (no UTC offset known for this host)" : ""}`);
@@ -190,10 +199,16 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
         log(`${a.host}:${p} ${await ingestErrorLog(c, ref, offset)} lines`);
         continue;
       }
-      // syslog has no year: count back from the file's mtime (server time from the listing when there is one), in host local time
-      const [sign, hh, mm] = [offset[0] === "-" ? -1 : 1, Number(offset.slice(1, 3)), Number(offset.slice(4, 6))];
-      const local = new Date(Date.parse(f.mtime ?? a.acquiredAt ?? new Date().toISOString()) + sign * (hh * 60 + mm) * 60_000);
-      log(`${a.host}:${p} ${await ingestSyslog(c, ref, offset, { year: local.getUTCFullYear(), month: local.getUTCMonth() + 1 })} lines`);
+      if (isMysqlLogPath(p)) {
+        log(`${a.host}:${p} ${await ingestMysqlLog(c, ref, offset)} lines`);
+        continue;
+      }
+      // syslog, yum.log and some others have no year: count back from the file's mtime (server time from the listing when there is one)
+      const month = localMonth(f.mtime ?? a.acquiredAt ?? new Date().toISOString(), offset);
+      if (isSyslogPath(p)) log(`${a.host}:${p} ${await ingestSyslog(c, ref, offset, month)} lines`);
+      else if (isPackageLogPath(p)) log(`${a.host}:${p} ${await ingestPackageLog(c, ref, offset, month)} lines`);
+      else if (!(await isTextFile(f.stored_path!))) log(`skip ${a.host}:${p} (binary, no parser)`);
+      else log(`${a.host}:${p} ${await ingestOtherLog(c, ref, offset, month)} lines (generic)`);
     }
     await c.run("COMMIT");
   } catch (e) {

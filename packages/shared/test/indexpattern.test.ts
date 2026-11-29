@@ -23,5 +23,10 @@ describe("index patterns", () => {
     expect(defaultCols("auditd.log", DS)[0]).toBe("event.action");
     expect(defaultCols("*", DS)).toEqual(["event.dataset", "message"]);
     expect(defaultCols("nothing*", DS)).toEqual(["event.dataset", "message"]);
+    const MORE = [...DS, "mysql.error", "system.login", "system.package", "other.ntp", "other.tuned"];
+    expect(defaultCols("mysql.error*", MORE)[0]).toBe("log.level"); // not the apache/nginx .error columns
+    expect(defaultCols("system.login", MORE)).toEqual(defaultCols("system.auth", MORE));
+    expect(defaultCols("system.package", MORE)).toContain("package.name");
+    expect(defaultCols("other.*", MORE)).toEqual(["event.dataset", "log.level", "process.name", "message"]);
   });
 });
