@@ -76,15 +76,22 @@ function Discover() {
   useEffect(() => {
     api<IndicesResult>(`${base}/indices`).then((r) => r.ok && setIndices(r.data.indices));
     api<{ hosts: Host[] }>(`/api/incidents/${id}`).then((r) => r.ok && setHosts(r.data.hosts));
-    api<{ max: string | null }>(`${base}/range`).then((r) => {
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
+
+  // latest event of the index + host: no range yet -> last 30 days; a preset ("Last 7d") follows it when the index or host changes;
+  // a custom range and All data stay as they are
+  useEffect(() => {
+    const days = !from && !to && !all ? 30 : PRESETS.find(([k]) => k === activePreset)?.[2];
+    api<{ max: string | null }>(`${base}/range?${new URLSearchParams({ index, host })}`).then((r) => {
       const max = r.ok && r.data.max ? Date.parse(r.data.max) : null;
       setLatest(max);
-      // only when the user has not changed anything meanwhile (pending): the default must not overwrite their first click
-      if (max !== null && !from && !to && !all && pending.current === null) setParams({ from: new Date(max - 30 * DAY).toISOString(), to: new Date(max).toISOString() });
+      // only when the user has not changed anything meanwhile (pending): the default must not overwrite their click
+      if (max !== null && days && pending.current === null) setParams({ from: new Date(max - days * DAY).toISOString(), to: new Date(max).toISOString() });
       setBoot(true);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
+  }, [id, index, host]);
 
   // the fields of the index (with how many events have each), like a Kibana data view
   useEffect(() => {

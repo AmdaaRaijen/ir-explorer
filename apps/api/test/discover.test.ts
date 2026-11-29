@@ -312,6 +312,12 @@ describe("index patterns (Kibana-style, over event.dataset)", () => {
     expect(c("url.path")).toBe(0); // not a web log: the sidebar hides it
     expect((await get("fields")).fields.find((f: any) => f.name === "url.path").count).toBeGreaterThan(0);
 
+    // range of the index: one dataset with an outlier stamp must not move the default range of another
+    const r = await get("range", { index: "system.auth" });
+    const s = await get("search", { index: "system.auth", sort: "desc", limit: "1" });
+    expect(r.max).toBe(s.rows[0]["@timestamp"]);
+    expect((await get("range", { index: "nothing.here" })).max).toBeNull();
+
     for (const bad of ["Apache*", "a b", "a;drop", "a/b", "'", Array(12).fill("a").join(",")])
       expect((await app.inject({ url: "/api/incidents/idx/events/search", query: { index: bad } })).statusCode, bad).toBe(400);
     await app.close();

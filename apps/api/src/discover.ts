@@ -121,8 +121,10 @@ export function registerDiscover(app: FastifyInstance) {
         .map((r) => ({ name: r.name as string, count: Number(r.count) })),
     }));
 
+    // of the index and host: the default range and the presets count back from the latest event the analyst is looking at
     s.get(`${P}/range`, async (req: Req) => {
-      const [r] = await rows(await db(req), `SELECT strftime(min("@timestamp") AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS min, strftime(max("@timestamp") AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS max FROM events`);
+      const f = filter({ index: req.query.index, host: req.query.host });
+      const [r] = await rows(await db(req), `SELECT strftime(min("@timestamp") AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS min, strftime(max("@timestamp") AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS max FROM events WHERE ${f.where}`, f.params as any[]);
       return r;
     });
 
