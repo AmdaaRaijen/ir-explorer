@@ -71,7 +71,11 @@ function DecodeTools({ detail }: { detail: Detail }) {
   );
 }
 
-export default function EventDetail({ incident, id, tz, act }: { incident: string; id: string; tz: string; act?: DetailActions }) {
+export default function EventDetail({ incident, id, tz, act, at }: {
+  incident: string; id: string; tz: string; act?: DetailActions;
+  /** the row's file_id + line_no when known (Discover): lets the api find the event without scanning every id */
+  at?: { file: string; line: number };
+}) {
   const [d, setD] = useState<Detail | null>(null);
   const [ctx, setCtx] = useState<ContextResult | null>(null);
   const [err, setErr] = useState("");
@@ -81,8 +85,10 @@ export default function EventDetail({ incident, id, tz, act }: { incident: strin
 
   useEffect(() => {
     const base = `/api/incidents/${incident}/events/${id}`;
-    api<Detail>(base).then((r) => (r.ok ? setD(r.data) : setErr(r.err.error)));
-    api<ContextResult>(`${base}/context?before=20&after=20`).then((r) => r.ok && setCtx(r.data));
+    const hint = at ? `file=${encodeURIComponent(at.file)}&line=${at.line}` : "";
+    api<Detail>(`${base}?${hint}`).then((r) => (r.ok ? setD(r.data) : setErr(r.err.error)));
+    api<ContextResult>(`${base}/context?before=20&after=20&${hint}`).then((r) => r.ok && setCtx(r.data));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incident, id]);
 
   useEffect(() => {

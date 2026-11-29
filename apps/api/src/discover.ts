@@ -223,9 +223,19 @@ export function registerDiscover(app: FastifyInstance) {
       return { field, total: await count(inc, f.where, f.params), values: vals.map((v) => ({ value: v.value, count: Number(v.count) })) };
     });
 
+    // optional ?file=<file_id>&line=<line_no> (Discover rows carry both): still the same id, but DuckDB skips row groups by their
+    // min/max instead of scanning every id (random hashes, no index): ~450 ms -> a few ms on 15M events
+    const byId = (req: Req) => {
+      const { file, line } = req.query;
+      return file && line !== undefined
+        ? { where: `id = ? AND file_id = ? AND line_no = ?`, params: [req.params.eventId!, file, num(line, 0, 0, 2 ** 31 - 1)] }
+        : { where: `id = ?`, params: [req.params.eventId!] };
+    };
+
     s.get(`${P}/:eventId`, async (req: Req, reply) => {
       const inc = await db(req);
-      const [e] = await rows<Record<string, any>>(inc, `SELECT ${SELECT_ALL} FROM events WHERE id = ?`, [req.params.eventId]);
+      const w = byId(req);
+      const [e] = await rows<Record<string, any>>(inc, `SELECT ${SELECT_ALL} FROM events WHERE ${w.where}`, w.params);
       if (!e) return reply.code(404).send({ error: "not found" });
       const [file] = await rows(inc, `SELECT id, path, acquisition_id FROM files WHERE id = ?`, [e.file_id]);
       const [host] = await rows(await catalogDb(), `SELECT id, hostname FROM hosts WHERE id = ?`, [e.host_id]);
@@ -237,7 +247,8 @@ export function registerDiscover(app: FastifyInstance) {
       const before = num(req.query.before, 20, 0, 200);
       const after = num(req.query.after, 20, 0, 200);
       const inc = await db(req);
-      const [e] = await rows(inc, `SELECT file_id, line_no FROM events WHERE id = ?`, [req.params.eventId]);
+      const w = byId(req);
+      const [e] = await rows(inc, `SELECT file_id, line_no FROM events WHERE ${w.where}`, w.params);
       if (!e) return reply.code(404).send({ error: "not found" });
       const ctx = await rows(inc,
         `SELECT id, line_no, message, "event.dataset" FROM events WHERE file_id = ? AND line_no BETWEEN ? AND ? ORDER BY line_no`,

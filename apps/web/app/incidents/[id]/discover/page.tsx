@@ -393,7 +393,7 @@ function Discover() {
                       <td className="ts">{fmtTime(r["@timestamp"], tz)}</td>
                       {cols.map((c) => cell(c, r))}
                     </tr>
-                    {open === rid && <tr><td colSpan={cols.length + 1} style={{ padding: 0 }}><EventDetail incident={id} id={rid} tz={tz} act={{ cols, toggleCol, q, setQ: (v) => setParams({ q: v }) }} /></td></tr>}
+                    {open === rid && <tr><td colSpan={cols.length + 1} style={{ padding: 0 }}><EventDetail incident={id} id={rid} tz={tz} at={{ file: String(r.file_id), line: Number(r.line_no) }} act={{ cols, toggleCol, q, setQ: (v) => setParams({ q: v }) }} /></td></tr>}
                   </Fragment>
                 );
               })}

@@ -192,6 +192,12 @@ describe("discover endpoints", () => {
     expect((await get(`${ev.id}/context`)).body.rows.length).toBe(30); // lines 1..30 of a 50-line file
     expect((await get("0000/context")).status).toBe(404);
     expect((await get("0000")).status).toBe(404);
+    // file + line hints (what Discover sends) find the same event; hints that do not match its id find nothing
+    const at = { file: ev.file_id, line: "10" };
+    expect((await get(ev.id, at)).body).toEqual(d.body);
+    expect((await get(`${ev.id}/context`, { ...at, before: "3", after: "2" })).body).toEqual(c.body);
+    expect((await get(ev.id, { ...at, line: "11" })).status).toBe(404);
+    expect((await get(ev.id, { ...at, line: "x" })).status).toBe(400);
     await app.close();
   });
 
