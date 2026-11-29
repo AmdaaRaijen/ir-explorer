@@ -78,7 +78,7 @@ export default function Acquisition({ inc }: { inc: IncidentDetail }) {
           ))}
         </tbody>
       </table>
-      <p className="muted">Debian and Ubuntu: <code>/etc/apache2</code> is collected too (kind <code>etc_apache2</code>), but IR Explorer only understands the RHEL layout (<code>/etc/httpd</code>, <code>/var/log/httpd</code>) so far.</p>
+      <p className="muted">Also collected when present: <code>/etc/apache2</code> (Debian and Ubuntu Apache, kind <code>etc_apache2</code>) and <code>/etc/nginx</code> (kind <code>etc_nginx</code>); both are read to link requests to code like <code>/etc/httpd</code>.</p>
 
       <h2>Acquisition script</h2>
       <p>

@@ -2,7 +2,7 @@ import { percentDecode } from "@ir/shared";
 import path from "node:path";
 import { catalogDb, incidentDb, rows } from "./db.js";
 import { readEvidence } from "./roots.js";
-import { parseVhosts, vhostForLog, type Vhost } from "./vhost.js";
+import { parseNginx, parseVhosts, vhostForLog, type Vhost } from "./vhost.js";
 
 const posix = path.posix;
 
@@ -335,7 +335,9 @@ async function resolveHost(inc: Awaited<ReturnType<typeof incidentDb>>, h: { id:
   }
   const read = async (ref: FileRef) => (await readEvidence(ref.storedPath, 2 * 1024 * 1024))?.toString("utf8") ?? null;
 
-  const vhosts = await parseVhosts(h.id, { files: fsView, read: async (p) => { const r = index.get(p); return r?.type === "f" ? read(r) : null; } });
+  const hostFs = { files: fsView, read: async (p: string) => { const r = index.get(p); return r?.type === "f" ? read(r) : null; } };
+  // a host can run both (nginx in front of Apache, or side by side): logs are matched to vhosts by path, so the two never collide
+  const vhosts = [...(await parseVhosts(h.id, hostFs)), ...(await parseNginx(h.id, hostFs))];
   const c = await inc.connect();
   try {
     await c.run("BEGIN");

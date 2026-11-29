@@ -2,7 +2,7 @@ import path from "node:path";
 import { hid } from "./db.js";
 
 // Apache: RHEL layout (/etc/httpd/conf/httpd.conf) and Debian/Ubuntu layout (/etc/apache2/apache2.conf, sites-enabled symlinks, envvars).
-// shortcut: Apache only. nginx (server { ... access_log ...; root ...; }) is not parsed; add a second parser here when a nginx host shows up.
+// nginx: /etc/nginx/nginx.conf, see parseNginx.
 // shortcut: Alias/DirectoryIndex are not inherited from the global config into vhosts (only a global DirectoryIndex is); add inheritance if real configs rely on it.
 
 export interface Vhost {
@@ -173,6 +173,124 @@ export async function parseVhosts(hostId: string, fs: HostFs, start = STARTS.fin
   return vhosts;
 }
 
+/** nginx config tokens: words (quotes removed), ";", "{", "}", each with its line; `#` at the start of a token comments out the rest of the line */
+export function nginxTokens(text: string): { t: string; line: number }[] {
+  const out: { t: string; line: number }[] = [];
+  let line = 1;
+  for (let i = 0; i < text.length;) {
+    const c = text[i];
+    if (c === "\n") { line++; i++; }
+    else if (/\s/.test(c)) i++;
+    else if (c === "#") { while (i < text.length && text[i] !== "\n") i++; }
+    else if (c === ";" || c === "{" || c === "}") { out.push({ t: c, line }); i++; }
+    else if (c === '"' || c === "'") {
+      const at = line;
+      let s = "";
+      let j = i + 1;
+      for (; j < text.length && text[j] !== c; j++) {
+        if (text[j] === "\\" && j + 1 < text.length) j++;
+        if (text[j] === "\n") line++;
+        s += text[j];
+      }
+      out.push({ t: s, line: at });
+      i = j + 1;
+    } else {
+      let j = i;
+      while (j < text.length && !/[\s;{}]/.test(text[j])) j++;
+      out.push({ t: text.slice(i, j), line });
+      i = j;
+    }
+  }
+  return out;
+}
+
+/**
+ * Parse the active nginx config of one host: nginx.conf and what it includes (sites-enabled symlinks followed), one Vhost per
+ * `server {}` inside `http {}`: server_name, root (a `location /` root wins over the server's), access_log / error_log / index
+ * (inherited from `http {}`, else nginx's defaults), prefix locations with alias or root as aliases.
+ * shortcut: regex locations, `if`, variables in root and `set` are ignored; servers that share one access_log (the inherited
+ * http-level one, whose default format has no host) all match it and the first one in config order wins. Upgrade when real hosts need it.
+ */
+export async function parseNginx(hostId: string, fs: HostFs, start = "/etc/nginx/nginx.conf"): Promise<Vhost[]> {
+  if (!realFile(start, fs.files)) return [];
+  const prefix = posix.dirname(start);
+  type Frame = { name: string; args: string[]; v?: Vhost };
+  type Own = { logs: boolean; index: boolean; locRoot: boolean };
+  const vhosts: Vhost[] = [];
+  const own = new Map<Vhost, Own>();
+  const http: { logs: string[] | null; index: string[] | null } = { logs: null, index: null };
+  const stack: Frame[] = [];
+
+  const directive = async (d: string, args: string[], depth: number) => {
+    const top = stack[stack.length - 1];
+    if (d === "include" && args[0]) {
+      for (const f of expandInclude(args[0], prefix, fs.files)) await walk(f, depth + 1);
+      return;
+    }
+    const log = (a: string[]) => (a[0] === "off" ? [] : [resolveLogArg(a[0] ?? "", prefix)].filter((p): p is string => p !== null));
+    if (top?.name === "http") {
+      if (d === "access_log") http.logs = [...(http.logs ?? []), ...log(args)];
+      else if (d === "index") http.index = args;
+      return;
+    }
+    const v = top?.v;
+    if (!v) return;
+    const o = own.get(v)!;
+    if (top.name === "server") {
+      if (d === "server_name") { v.serverName = args[0] ?? "_"; v.serverAliases.push(...args.slice(1)); }
+      else if (d === "root" && args[0] && !o.locRoot) v.documentRoot = posix.normalize(args[0]).replace(/(.)\/$/, "$1");
+      else if (d === "access_log") { v.accessLogs.push(...log(args)); o.logs = true; }
+      else if (d === "error_log" && args[0]) v.errorLog = resolveLogArg(args[0], prefix);
+      else if (d === "index") { v.directoryIndex = args; o.index = true; }
+    } else if (top.name === "location" && (d === "root" || d === "alias") && args[0]) {
+      // prefix locations only: `location /x`, `location ^~ /x`, `location = /x`; regex ones (~, ~*) cannot be mapped to a directory
+      const uri = top.args.length === 1 ? top.args[0] : ["^~", "="].includes(top.args[0]) ? top.args[1] : null;
+      if (!uri || !uri.startsWith("/")) return;
+      const dir = posix.normalize(args[0]).replace(/(.)\/$/, "$1");
+      if (uri === "/" && d === "root") { v.documentRoot = dir; o.locRoot = true; }
+      else v.aliases.push({ url: uri, path: d === "alias" ? dir : posix.join(dir, uri) });
+    }
+  };
+
+  async function walk(file: string, depth: number) {
+    if (depth > 16) return;
+    const text = await fs.read(file);
+    if (text === null) return;
+    let words: { t: string; line: number }[] = [];
+    for (const tok of nginxTokens(text)) {
+      if (tok.t === ";") {
+        if (words.length) await directive(words[0].t, words.slice(1).map((w) => w.t), depth);
+        words = [];
+      } else if (tok.t === "{") {
+        const name = words[0]?.t ?? "";
+        const parent = stack[stack.length - 1];
+        const frame: Frame = { name, args: words.slice(1).map((w) => w.t), v: parent?.v };
+        if (name === "server" && parent?.name === "http") {
+          const v: Vhost = { id: "", serverName: "_", serverAliases: [], documentRoot: null, accessLogs: [], errorLog: null, aliases: [], directoryIndex: [], confFile: file, confLine: words[0].line, isDefault: false };
+          vhosts.push(v);
+          own.set(v, { logs: false, index: false, locRoot: false });
+          frame.v = v;
+        }
+        stack.push(frame);
+        words = [];
+      } else if (tok.t === "}") {
+        stack.pop();
+        words = [];
+      } else words.push(tok);
+    }
+  }
+  await walk(start, 0);
+
+  // http-level values apply to every server that does not set its own, whatever their order in the file
+  for (const v of vhosts) {
+    const o = own.get(v)!;
+    if (!o.logs) v.accessLogs = http.logs ?? ["/var/log/nginx/access.log"];
+    if (!o.index) v.directoryIndex = http.index ?? ["index.html"];
+    v.id = hid(hostId, v.confFile, v.confLine);
+  }
+  return vhosts;
+}
+
 /** follow symlinks from the listing (path -> target); /etc/httpd/logs falls back to the RHEL default when the listing does not have it */
 export function followSymlinks(p: string, links: Map<string, string>): string {
   for (let n = 0; n < 10; n++) {
@@ -200,9 +318,9 @@ export function logKey(p: string, links: Map<string, string>): string {
   return posix.join(posix.dirname(real), base);
 }
 
-/** the vhost whose CustomLog is this log file; otherwise the default vhost (global DocumentRoot), otherwise none */
+/** the vhost whose CustomLog / access_log is this log file; otherwise Apache's default vhost (global DocumentRoot), never for an nginx log; otherwise none */
 export function vhostForLog(logPath: string, vhosts: Vhost[], links: Map<string, string>): Vhost | null {
   const key = logKey(logPath, links);
   const hit = vhosts.find((v) => !v.isDefault && v.accessLogs.some((l) => logKey(l, links) === key));
-  return hit ?? vhosts.find((v) => v.isDefault) ?? null;
+  return hit ?? (key.startsWith("/var/log/nginx/") ? null : vhosts.find((v) => v.isDefault) ?? null);
 }

@@ -53,5 +53,5 @@ export const ACQ_ITEMS: AcqItem[] = [
   },
 ];
 
-/** also collected by the script: the Debian/Ubuntu Apache config (/etc/apache2), read by the vhost parser */
-export const ACQ_EXTRA_KINDS = ["etc_apache2"];
+/** also collected by the script when present: the Debian/Ubuntu Apache config (/etc/apache2) and nginx (/etc/nginx), read by the vhost parser */
+export const ACQ_EXTRA_KINDS = ["etc_apache2", "etc_nginx"];

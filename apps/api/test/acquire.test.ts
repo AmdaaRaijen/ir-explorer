@@ -25,7 +25,7 @@ const bash = findBash();
 const posix = (p: string) => (process.platform === "win32" && bash ? spawnSync(bash, ["-c", 'cygpath -u "$1"', "_", p], { encoding: "utf8" }).stdout.trim() : p);
 
 describe("acquisition script", () => {
-  it("collects exactly the kinds in ACQ_ITEMS (+ etc_apache2), and every listed path is in the script", () => {
+  it("collects exactly the kinds in ACQ_ITEMS (+ etc_apache2, etc_nginx), and every listed path is in the script", () => {
     const kinds = new Set([...text.matchAll(/^collect_files (\w+) /gm)].map((m) => m[1]));
     if (/^collect_volatile$/m.test(text)) kinds.add("volatile");
     expect([...kinds].sort()).toEqual([...ACQ_ITEMS.map((i) => i.kind), ...ACQ_EXTRA_KINDS].sort());

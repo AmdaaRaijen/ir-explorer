@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { followSymlinks, logKey, logicalLines, parseVhosts, splitArgs, vhostForLog, type HostFs } from "../src/vhost.js";
+import { followSymlinks, logKey, logicalLines, nginxTokens, parseNginx, parseVhosts, splitArgs, vhostForLog, type HostFs } from "../src/vhost.js";
 
 /** an in-memory host: path -> content for files; extra paths can be added as dirs/links */
 function mem(files: Record<string, string>, extra: Record<string, { type: string; linkTarget?: string }> = {}): HostFs {
@@ -67,6 +67,77 @@ describe("Debian / Ubuntu layout", () => {
     expect(await parseVhosts("h", mem({ ...files, "/etc/httpd/conf/httpd.conf": "DocumentRoot /var/www/rhel\n" }, links))).toMatchObject([{ isDefault: true, documentRoot: "/var/www/rhel" }]);
     const [x] = await parseVhosts("h", mem({ "/etc/apache2/apache2.conf": "<VirtualHost *:80>\nDocumentRoot ${NOPE}/x\n</VirtualHost>\n" }));
     expect(x.documentRoot).toBe("${NOPE}/x");
+  });
+});
+
+describe("nginx", () => {
+  const NGINX = `user www-data;
+error_log /var/log/nginx/error.log;
+events { worker_connections 768; }
+http {
+    server_tokens off; # inline comment
+    access_log /var/log/nginx/access.log;
+    index index.php index.html;
+    include /etc/nginx/conf.d/*.conf;
+    include /etc/nginx/sites-enabled/*;
+}
+`;
+  const files = {
+    "/etc/nginx/nginx.conf": NGINX,
+    "/etc/nginx/conf.d/api.conf": `server {
+    listen 8080;
+    server_name api.example.test;
+    root /var/www/api;           # no own access_log: inherits the http-level one
+}
+`,
+    "/etc/nginx/sites-available/shop": `server {
+    listen 80 default_server;
+    server_name shop.example.test www.shop.example.test;
+    root /var/www/ignored;
+    access_log /var/log/nginx/shop_access.log combined;
+    access_log syslog:server=192.0.2.9;
+    error_log "/var/log/nginx/shop_error.log";
+    location / {
+        root /var/www/shop/public/;
+        try_files $uri $uri/ /index.php?$query_string;
+    }
+    location ^~ /static/ { alias /srv/static/; }
+    location /media { root /srv; }
+    location ~ \\.php$ { root /var/www/regex; fastcgi_pass unix:/run/php/php-fpm.sock; }
+    location = /quiet { access_log off; }
+}
+`,
+    // not enabled: never read
+    "/etc/nginx/sites-available/old": "server { server_name old.example.test; root /var/www/old; }\n",
+  };
+  const links = { "/etc/nginx/sites-enabled/shop": { type: "l", linkTarget: "../sites-available/shop" } };
+
+  it("tokenizes: # starts a comment only at a token start, quotes keep spaces, lines are counted", () => {
+    expect(nginxTokens(`a "b c";# x\nd e#f { }`)).toEqual([
+      { t: "a", line: 1 }, { t: "b c", line: 1 }, { t: ";", line: 1 }, { t: "d", line: 2 }, { t: "e#f", line: 2 }, { t: "{", line: 2 }, { t: "}", line: 2 },
+    ]);
+  });
+
+  it("one vhost per server in http, through includes and sites-enabled symlinks", async () => {
+    const v = await parseNginx("h", mem(files, links));
+    expect(v.map((x) => x.serverName)).toEqual(["api.example.test", "shop.example.test"]);
+    const [api, shop] = v;
+    expect(api).toMatchObject({ documentRoot: "/var/www/api", accessLogs: ["/var/log/nginx/access.log"], directoryIndex: ["index.php", "index.html"], confFile: "/etc/nginx/conf.d/api.conf", confLine: 1 });
+    expect(shop).toMatchObject({
+      serverAliases: ["www.shop.example.test"], documentRoot: "/var/www/shop/public", // location / root wins over the server's
+      accessLogs: ["/var/log/nginx/shop_access.log"], errorLog: "/var/log/nginx/shop_error.log", // syslog: has no file
+      aliases: [{ url: "/static/", path: "/srv/static" }, { url: "/media", path: "/srv/media" }], // the regex location is not one
+      confFile: "/etc/nginx/sites-available/shop", confLine: 1,
+    });
+  });
+
+  it("logs go to their nginx server; an unmatched nginx log never falls back to Apache's default vhost", async () => {
+    const v = [...(await parseVhosts("h", mem({ "/etc/httpd/conf/httpd.conf": "DocumentRoot /var/www/html\n" }))), ...(await parseNginx("h", mem(files, links)))];
+    expect(vhostForLog("/var/log/nginx/shop_access.log.1", v, new Map())?.serverName).toBe("shop.example.test");
+    expect(vhostForLog("/var/log/nginx/access.log", v, new Map())?.serverName).toBe("api.example.test");
+    expect(vhostForLog("/var/log/nginx/other_access.log", v, new Map())).toBeNull();
+    expect(vhostForLog("/var/log/httpd/other_access.log", v, new Map())?.isDefault).toBe(true);
+    expect(await parseNginx("h", mem({}))).toEqual([]);
   });
 });
 
