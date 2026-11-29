@@ -30,12 +30,15 @@ export function normalizeUrlPath(raw: string): { segs: string[]; dir: boolean } 
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const variants = (s: string) => [...new Set([cap(s), s, s.toLowerCase()])];
-const KEYS_SKIPPED = new Set(["default_controller", "404_override", "translate_uri_dashes"]);
+const KEYS_SKIPPED = new Set(["404_override", "translate_uri_dashes"]);
 
-/** `$route['pattern'] = 'target';` lines in file order. shortcut: only single-line scalar routes (no per-verb arrays, no closures). */
+/**
+ * `$route['pattern'] = 'target';` lines in file order; default_controller is the route of the empty URI ("" -> 'welcome').
+ * shortcut: only single-line scalar routes (no per-verb arrays, no closures).
+ */
 export function parseRoutes(php: string): [string, string][] {
   const out: [string, string][] = [];
-  for (const m of php.matchAll(/^\s*\$route\[\s*(['"])(.+?)\1\s*\]\s*=\s*(['"])(.+?)\3\s*;/gm)) if (!KEYS_SKIPPED.has(m[2])) out.push([m[2], m[4]]);
+  for (const m of php.matchAll(/^\s*\$route\[\s*(['"])(.+?)\1\s*\]\s*=\s*(['"])(.+?)\3\s*;/gm)) if (!KEYS_SKIPPED.has(m[2])) out.push([m[2] === "default_controller" ? "" : m[2], m[4]]);
   return out;
 }
 
@@ -274,6 +277,8 @@ export class Resolver {
     // a trailing slash on a path that does not exist is a directory hint only without a front controller (WordPress /2025/12/post/)
     if (direct?.type === "d" || (n.dir && !front) || !segs.length) {
       if (lv && !segs.length) { const r = await this.laravel(lv, req.method ?? "", []); if (r) return r; }
+      // CI3 at the docroot: / runs default_controller
+      if (!segs.length && this.f(`${base}/system/core/CodeIgniter.php`, "f") && this.f(`${base}/index.php`, "f")) { const r = await this.route(base, []); if (r) return r; }
       for (const name of vhost.directoryIndex) if (this.f(at([...segs, name]), "f")) return this.exact(at([...segs, name]));
       return null;
     }

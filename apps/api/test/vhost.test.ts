@@ -39,6 +39,37 @@ const SSL = `# comment
 </VirtualHost>
 `;
 
+describe("Debian / Ubuntu layout", () => {
+  // apache2.conf includes sites-enabled/*.conf, which are symlinks into sites-available; logs use ${APACHE_LOG_DIR} from envvars
+  const files = {
+    "/etc/apache2/apache2.conf": `DefaultRuntimeDir \${APACHE_RUN_DIR}\nErrorLog \${APACHE_LOG_DIR}/error.log\nIncludeOptional mods-enabled/*.load\nInclude ports.conf\nIncludeOptional conf-enabled/*.conf\nIncludeOptional sites-enabled/*.conf\n`,
+    "/etc/apache2/envvars": `unset HOME\nif [ "\${APACHE_CONFDIR##/etc/apache2-}" != "\${APACHE_CONFDIR}" ] ; then\n\tSUFFIX="-\${APACHE_CONFDIR##/etc/apache2-}"\nelse\n\tSUFFIX=\nfi\nexport APACHE_RUN_DIR=/var/run/apache2$SUFFIX\nexport APACHE_LOG_DIR=/var/log/apache2$SUFFIX\n`,
+    "/etc/apache2/ports.conf": "Listen 80\n",
+    "/etc/apache2/sites-available/shop.conf": "Define SHOP_ROOT /var/www/shop\n<VirtualHost *:8081>\n  ServerName shop.example.test\n  DocumentRoot ${SHOP_ROOT}/public\n  CustomLog ${APACHE_LOG_DIR}/shop_access.log combined\n  ErrorLog ${APACHE_LOG_DIR}/shop_error.log\n</VirtualHost>\n",
+    // available but not enabled: never read
+    "/etc/apache2/sites-available/000-default.conf": "<VirtualHost *:80>\n  ServerName default.example.test\n  DocumentRoot /var/www/html\n</VirtualHost>\n",
+  };
+  const links = {
+    "/etc/apache2/sites-enabled/shop.conf": { type: "l", linkTarget: "../sites-available/shop.conf" },
+    "/etc/apache2/sites-enabled/gone.conf": { type: "l", linkTarget: "../sites-available/gone.conf" }, // dangling: skipped
+  };
+
+  it("starts at apache2.conf, follows sites-enabled symlinks, expands envvars and Define", async () => {
+    const v = await parseVhosts("h", mem(files, links));
+    expect(v.map((x) => x.serverName)).toEqual(["shop.example.test"]);
+    expect(v[0]).toMatchObject({
+      documentRoot: "/var/www/shop/public", accessLogs: ["/var/log/apache2/shop_access.log"], errorLog: "/var/log/apache2/shop_error.log",
+      confFile: "/etc/apache2/sites-available/shop.conf", confLine: 2,
+    });
+    expect(vhostForLog("/var/log/apache2/shop_access.log.1", v, new Map())?.serverName).toBe("shop.example.test");
+  });
+  it("an RHEL httpd.conf wins when both exist; unknown variables stay as written", async () => {
+    expect(await parseVhosts("h", mem({ ...files, "/etc/httpd/conf/httpd.conf": "DocumentRoot /var/www/rhel\n" }, links))).toMatchObject([{ isDefault: true, documentRoot: "/var/www/rhel" }]);
+    const [x] = await parseVhosts("h", mem({ "/etc/apache2/apache2.conf": "<VirtualHost *:80>\nDocumentRoot ${NOPE}/x\n</VirtualHost>\n" }));
+    expect(x.documentRoot).toBe("${NOPE}/x");
+  });
+});
+
 describe("config text handling", () => {
   it("drops comments, joins continuations, keeps the first line number", () => {
     expect(logicalLines("# c\nA 1\n\nB 2 \\\n  3\n   # x\nC")).toEqual([

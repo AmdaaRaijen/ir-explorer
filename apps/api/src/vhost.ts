@@ -1,6 +1,7 @@
 import path from "node:path";
 import { hid } from "./db.js";
 
+// Apache: RHEL layout (/etc/httpd/conf/httpd.conf) and Debian/Ubuntu layout (/etc/apache2/apache2.conf, sites-enabled symlinks, envvars).
 // shortcut: Apache only. nginx (server { ... access_log ...; root ...; }) is not parsed; add a second parser here when a nginx host shows up.
 // shortcut: Alias/DirectoryIndex are not inherited from the global config into vhosts (only a global DirectoryIndex is); add inheritance if real configs rely on it.
 
@@ -58,17 +59,37 @@ function globToRegExp(g: string) {
   return new RegExp(`^${re}$`);
 }
 
-/** Include / IncludeOptional target: a file, a directory (everything below it) or a glob, sorted like Apache does */
+/** the file a path stands for: itself, or the target of its symlink chain (Debian's sites-enabled/x.conf -> ../sites-available/x.conf); null if none */
+function realFile(p: string, files: HostFs["files"]): string | null {
+  for (let n = 0; n < 10; n++) {
+    const e = files.get(p);
+    if (e?.type === "f") return p;
+    if (e?.type !== "l" || !e.linkTarget) return null;
+    p = posix.normalize(posix.isAbsolute(e.linkTarget) ? e.linkTarget : posix.join(posix.dirname(p), e.linkTarget));
+  }
+  return null;
+}
+
+/** Include / IncludeOptional target: a file, a directory (everything below it) or a glob, sorted like Apache does (by the included name; symlinks followed) */
 function expandInclude(pattern: string, serverRoot: string, files: HostFs["files"]): string[] {
   const abs = posix.normalize(posix.isAbsolute(pattern) ? pattern : posix.join(serverRoot, pattern));
-  const isFile = (p: string) => files.get(p)?.type === "f";
   let hits: string[];
   if (/[*?[]/.test(abs)) {
     const re = globToRegExp(abs);
-    hits = [...files.keys()].filter((p) => isFile(p) && re.test(p));
-  } else if (isFile(abs)) hits = [abs];
-  else hits = [...files.keys()].filter((p) => isFile(p) && p.startsWith(abs.replace(/\/$/, "") + "/"));
-  return hits.sort();
+    hits = [...files.keys()].filter((p) => re.test(p));
+  } else if (realFile(abs, files)) hits = [abs];
+  else hits = [...files.keys()].filter((p) => p.startsWith(abs.replace(/\/$/, "") + "/"));
+  return hits.sort().map((p) => realFile(p, files)).filter((p): p is string => p !== null);
+}
+
+/** `export NAME=value` lines of Debian's /etc/apache2/envvars (APACHE_LOG_DIR, ...); $X / ${X} expanded from earlier exports, unknown ones (SUFFIX) empty */
+export function parseEnvvars(text: string): Map<string, string> {
+  const vars = new Map<string, string>();
+  for (const m of text.matchAll(/^\s*export\s+([A-Za-z_]\w*)=(.*)$/gm)) {
+    const v = m[2].trim().replace(/^(["'])(.*)\1$/, "$2");
+    vars.set(m[1], v.replace(/\$\{?([A-Za-z_]\w*)\}?/g, (_, n) => vars.get(n) ?? ""));
+  }
+  return vars;
 }
 
 function resolveLogArg(arg: string, serverRoot: string): string | null {
@@ -76,15 +97,21 @@ function resolveLogArg(arg: string, serverRoot: string): string | null {
   return posix.normalize(posix.isAbsolute(arg) ? arg : posix.join(serverRoot, arg));
 }
 
-/** Parse the active Apache config of one host: httpd.conf and what it includes. Backups that are not included are never read. */
-export async function parseVhosts(hostId: string, fs: HostFs, start = "/etc/httpd/conf/httpd.conf"): Promise<Vhost[]> {
+const STARTS = ["/etc/httpd/conf/httpd.conf", "/etc/apache2/apache2.conf"];
+
+/**
+ * Parse the active Apache config of one host: httpd.conf (RHEL) or apache2.conf (Debian/Ubuntu) and what it includes.
+ * Backups that are not included are never read. ${VAR} is replaced from Define and, on Debian, /etc/apache2/envvars.
+ */
+export async function parseVhosts(hostId: string, fs: HostFs, start = STARTS.find((p) => realFile(p, fs.files)) ?? STARTS[0]): Promise<Vhost[]> {
   const vhosts: Vhost[] = [];
   const global: Vhost = {
     id: "", serverName: "(default)", serverAliases: [], documentRoot: null, accessLogs: [], errorLog: null, aliases: [],
     directoryIndex: [], confFile: start, confLine: 0, isDefault: true,
   };
-  let serverRoot = "/etc/httpd";
+  let serverRoot = start.startsWith("/etc/apache2/") ? "/etc/apache2" : "/etc/httpd";
   let globalSeen = false;
+  const vars = start.startsWith("/etc/apache2/") ? parseEnvvars((await fs.read("/etc/apache2/envvars")) ?? "") : new Map<string, string>();
 
   async function walk(file: string, depth: number, seen: Set<string>) {
     if (depth > 16 || seen.has(file)) return;
@@ -93,7 +120,8 @@ export async function parseVhosts(hostId: string, fs: HostFs, start = "/etc/http
     if (text === null) return;
     let cur: Vhost | null = null;
     let skip = 0;
-    for (const { no, text: line } of logicalLines(text)) {
+    for (const { no, text: raw } of logicalLines(text)) {
+      const line = raw.replace(/\$\{([A-Za-z_]\w*)\}/g, (all, n) => vars.get(n) ?? all);
       const tag = /^<\s*(\/?)\s*([A-Za-z]+)\s*(.*?)>$/.exec(line);
       if (tag) {
         const name = tag[2].toLowerCase();
@@ -114,6 +142,7 @@ export async function parseVhosts(hostId: string, fs: HostFs, start = "/etc/http
       const args = splitArgs(m[2]);
       const target = cur ?? global;
       if (d === "serverroot" && args[0]) serverRoot = posix.normalize(args[0]);
+      else if (d === "define" && args[0]) vars.set(args[0], args[1] ?? "");
       else if ((d === "include" || d === "includeoptional") && args[0]) {
         for (const f of expandInclude(args[0], serverRoot, fs.files)) await walk(f, depth + 1, new Set(seen));
       } else if (d === "servername" && cur && args[0]) cur.serverName = args[0];

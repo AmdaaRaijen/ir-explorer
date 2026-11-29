@@ -52,8 +52,8 @@ describe("normalizeUrlPath", () => {
 
 describe("CI3 routes", () => {
   const routes = parseRoutes(ROUTES);
-  it("parses single-line $route entries and skips the reserved keys", () =>
-    expect(routes).toEqual([["my/settings", "settings/get_list"], ["product/(:num)", "orders/show/$1"], ["blog/(:any)", "blog/post/view/$1"]]));
+  it("parses single-line $route entries; default_controller is the empty URI", () =>
+    expect(routes).toEqual([["", "welcome"], ["my/settings", "settings/get_list"], ["product/(:num)", "orders/show/$1"], ["blog/(:any)", "blog/post/view/$1"]]));
   it("literal first, then (:num) / (:any) with back references", () => {
     expect(applyRoutes(routes, "my/settings")).toBe("settings/get_list");
     expect(applyRoutes(routes, "product/42")).toBe("orders/show/42");
@@ -73,6 +73,13 @@ describe("Resolver", () => {
     expect(await r.resolve(vhost(), "/docs")).toMatchObject({ fileId: id(`${R}/docs/index.html`) });
     expect(await r.resolve(vhost(), "/uploads/")).toBeNull(); // directory without an index
     expect(await r.resolve(vhost({ directoryIndex: ["default.htm"] }), "/")).toBeNull();
+  });
+
+  it("CI3: / runs default_controller when its controller exists; /index.php itself stays the exact file", async () => {
+    const W = `${R}/application/controllers/Welcome.php`;
+    const { r, id } = env([...CI, [`${R}/application/controllers`, "d"], [W, "f", "<?php\nclass Welcome extends CI_Controller {\n  public function index() {}\n}\n"]]);
+    expect(await r.resolve(vhost(), "/")).toEqual({ fileId: id(W), line: 3, symbol: "Welcome::index", method: "route" });
+    expect(await r.resolve(vhost(), "/index.php")).toMatchObject({ symbol: "index.php", method: "exact" });
   });
 
   it("normalises before looking up, and a traversal never escapes", async () => {

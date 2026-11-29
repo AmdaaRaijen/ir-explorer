@@ -121,7 +121,7 @@ collect_volatile
 collect_files var_log 0 /var/log
 # etc_httpd: /etc/httpd (RHEL / CentOS layout; this is the one the importer understands)
 collect_files etc_httpd 0 /etc/httpd
-# etc_apache2: /etc/apache2 (Debian / Ubuntu layout; collected, but not parsed by IR Explorer yet)
+# etc_apache2: /etc/apache2 (Debian / Ubuntu layout)
 collect_files etc_apache2 0 /etc/apache2
 # var_www: /var/www, files above MAX_FILE_MB stay in the listing only
 collect_files var_www "$MAX_FILE_MB" /var/www
