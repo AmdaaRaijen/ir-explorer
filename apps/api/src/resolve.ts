@@ -2,6 +2,7 @@ import { percentDecode } from "@ir/shared";
 import path from "node:path";
 import { catalogDb, incidentDb, rows } from "./db.js";
 import { readEvidence } from "./roots.js";
+import { addRoute, classTraits, matchLaravel, packageProviders, parseLaravelRoutes, parsePsr4, phpImports, val, type LaravelRoute } from "./laravel.js";
 import { parseNginx, parseVhosts, vhostForLog, type Vhost } from "./vhost.js";
 
 const posix = path.posix;
@@ -56,50 +57,32 @@ export function applyRoutes(routes: [string, string][], uri: string): string | n
   return null;
 }
 
-export interface LaravelRoute { verbs: string[]; uri: string; line: number; ctl: string | null; action: string | null }
-
 /**
- * Laravel `Route::verb('uri', handler)` / `Route::match([...], 'uri', handler)`, one per line, in file order. Handler: `[C::class, 'm']`, `'C@m'`,
- * invokable `C::class` (action __invoke), or a closure (ctl null). verbs [] = any.
- * shortcut: group prefixes, resource routes and multi-line registrations are not followed; upgrade when real apps need them.
+ * CI3 front controller: the `$system_path` / `$application_folder` assignment, as CodeIgniter resolves it (relative to the index.php
+ * directory, then - for the application folder - relative to the system folder). `'x'`, `'../x'`, `__DIR__.'/../x'`, `dirname(__FILE__).'/x'`,
+ * absolute. Returns the candidate directories in that order; bases[0] is the index.php directory.
  */
-export function parseLaravelRoutes(php: string, prefix = ""): LaravelRoute[] {
-  const out: LaravelRoute[] = [];
-  php.split(/\r?\n/).forEach((l, i) => {
-    const m = /Route::(get|post|put|patch|delete|options|any)\(\s*(['"])(.*?)\2\s*,(.*)$/i.exec(l)
-      ?? /Route::match\(\s*\[([^\]]*)\]\s*,\s*(['"])(.*?)\2\s*,(.*)$/i.exec(l);
-    if (!m) return;
-    const v = m[1].toLowerCase();
-    const verbs = v === "any" ? [] : v === "get" ? ["GET", "HEAD"] : /^\w+$/.test(v) ? [v.toUpperCase()] : [...v.matchAll(/['"](\w+)['"]/g)].map((x) => x[1].toUpperCase());
-    const rest = m[4];
-    const h = /\[\s*\\?([\w\\]+)::class\s*,\s*['"](\w+)['"]/.exec(rest) ?? /^\s*['"]\\?([\w\\]+)@(\w+)['"]/.exec(rest);
-    const inv = !h && /^\s*\\?([\w\\]+)::class/.exec(rest);
-    const uri = [prefix, m[3]].map((s) => s.replace(/^\/+|\/+$/g, "")).filter(Boolean).join("/");
-    out.push({ verbs, uri, line: i + 1, ctl: h ? h[1] : inv ? inv[1] : null, action: h ? h[2] : inv ? "__invoke" : null });
-  });
-  return out;
+export function ciFolder(php: string, name: "system_path" | "application_folder", bases: string[]): string[] {
+  const x = new RegExp(String.raw`^\s*\$${name}\s*=\s*(.+?)\s*;`, "m").exec(php);
+  if (!x) return [];
+  const parts = x[1].split(/\s*\.\s*(?=(?:__DIR__|dirname|['"]))/).map((p) =>
+    /^(?:__DIR__|dirname\s*\(\s*__FILE__\s*\))$/.test(p.trim()) ? bases[0] : /^\s*(['"])([^'"$]*)\1\s*$/.exec(p)?.[2] ?? null);
+  if (!parts.length || parts.some((p) => p === null)) return [];
+  const v = parts.join("");
+  return v.startsWith("/") ? [posix.normalize(v).replace(/\/$/, "")] : bases.map((b) => posix.join(b, v).replace(/\/$/, ""));
 }
 
-/** first route (file order) whose verb and pattern match; `{x}` = one segment, `{x?}` = optional segment */
-export function matchLaravel<T extends LaravelRoute>(routes: T[], method: string, uri: string): T | null {
-  if (uri.length > 256) return null;
-  const req = "/" + uri.replace(/^\/+|\/+$/g, "");
-  for (const r of routes) {
-    if (method && r.verbs.length && !r.verbs.includes(method.toUpperCase())) continue;
-    const rx = r.uri.split("/").filter(Boolean).map((seg) =>
-      /^\{\w+\?\}$/.test(seg) ? "(?:/[^/]+)?" : "/" + seg.split(/(\{\w+\??\})/).map((p) => (/^\{\w+\??\}$/.test(p) ? "[^/]+" : p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))).join(""));
-    if (new RegExp(`^${rx.join("")}/?$`).test(req)) return r;
-  }
-  return null;
-}
-
+interface Ci { app: string; root: string }
+type LaravelEntry = LaravelRoute & { ref: FileRef; uses: Map<string, string>; fileNs: string | null };
 interface Hit { ref: FileRef; line: number; symbol: string }
 interface WpHooks { ajax: Map<string, Hit>; rest: { rx: RegExp; hit: Hit }[] }
 
 export class Resolver {
   private lines = new Map<string, string[] | null>();
   private routes = new Map<string, [string, string][]>();
-  private laravelRoutes = new Map<string, (LaravelRoute & { ref: FileRef; uses: Map<string, string> })[]>();
+  private laravelRoutes = new Map<string, LaravelEntry[]>();
+  private psr4s = new Map<string, [string, string[]][]>();
+  private cis = new Map<string, Ci | null>();
   private wp = new Map<string, WpHooks>();
   constructor(private env: ResolveEnv) {}
 
@@ -121,12 +104,32 @@ export class Resolver {
     return i < 0 ? null : i + 1;
   }
 
-  private async routesFor(root: string) {
-    if (!this.routes.has(root)) {
-      const ref = this.f(`${root}/application/config/routes.php`, "f");
-      this.routes.set(root, ref ? parseRoutes((await this.env.read(ref)) ?? "") : []);
+  private async routesFor(app: string) {
+    if (!this.routes.has(app)) {
+      const ref = this.f(`${app}/config/routes.php`, "f");
+      this.routes.set(app, ref ? parseRoutes((await this.env.read(ref)) ?? "") : []);
     }
-    return this.routes.get(root)!;
+    return this.routes.get(app)!;
+  }
+
+  /**
+   * CI3 behind this front controller: system/ and application/ next to it (read nothing), else where its `$system_path` and
+   * `$application_folder` point (production layout: index.php alone in public/, the rest one level up). null = not CodeIgniter.
+   */
+  private async ci(front: string): Promise<Ci | null> {
+    if (this.cis.has(front)) return this.cis.get(front)!;
+    const dir = posix.dirname(front);
+    let r: Ci | null = null;
+    if (this.f(`${dir}/system/core/CodeIgniter.php`, "f")) r = { app: `${dir}/application`, root: dir };
+    else {
+      const ref = this.f(front, "f");
+      const php = ref?.storedPath ? (await this.env.read(ref)) ?? "" : "";
+      const sys = ciFolder(php, "system_path", [dir]).find((d) => this.f(`${d}/core/CodeIgniter.php`, "f"));
+      const app = sys && (ciFolder(php, "application_folder", [dir, sys]).find((d) => this.f(d, "d")) ?? (this.f(`${dir}/application`, "d") ? `${dir}/application` : undefined));
+      if (app) r = { app, root: posix.dirname(app) };
+    }
+    this.cis.set(front, r);
+    return r;
   }
 
   private async controller(ref: FileRef, p: string, method: string): Promise<Resolved> {
@@ -134,20 +137,20 @@ export class Resolver {
     return { fileId: ref.id, line: await this.methodLine(ref, method), symbol: `${cls}::${method}`, method: "route" };
   }
 
-  /** CI3 (+ HMVC modules): routes.php, then module controllers (modules/ and application/modules/), then application/controllers/[subdir/] */
-  private async route(root: string, rem: string[]): Promise<Resolved | null> {
-    const mapped = applyRoutes(await this.routesFor(root), rem.join("/"));
+  /** CI3 (+ HMVC modules): routes.php, then module controllers (modules/ next to application/, and application/modules/), then application/controllers/[subdir/] */
+  private async route(ci: Ci, rem: string[]): Promise<Resolved | null> {
+    const mapped = applyRoutes(await this.routesFor(ci.app), rem.join("/"));
     const segs = (mapped ?? rem.join("/")).split("/").filter(Boolean);
     if (!segs.length) return null;
     const ctl = (dir: string, name: string) => variants(name).map((v) => `${dir}/${v}.php`).find((p) => this.f(p, "f"));
-    for (const mdir of [`${root}/modules`, `${root}/application/modules`]) {
+    for (const mdir of [`${ci.root}/modules`, `${ci.app}/modules`]) {
       const cdir = `${mdir}/${segs[0]}/controllers`;
       const a = segs[1] && ctl(cdir, segs[1]); // module/controller/method
       if (a) return this.controller(this.f(a)!, a, segs[2] ?? "index");
       const b = ctl(cdir, segs[0]); // module/method, controller named like the module
       if (b) return this.controller(this.f(b)!, b, segs[1] ?? "index");
     }
-    let dir = `${root}/application/controllers`;
+    let dir = `${ci.app}/controllers`;
     let i = 0;
     while (i < segs.length - 1 && this.f(`${dir}/${segs[i]}`, "d")) dir += `/${segs[i++]}`;
     const c = ctl(dir, segs[i]);
@@ -176,28 +179,132 @@ export class Resolver {
     return [posix.dirname(base), base].find((r) => this.f(`${r}/artisan`, "f") && this.f(`${r}/routes`, "d")) ?? null;
   }
 
-  private async laravel(root: string, method: string, segs: string[]): Promise<Resolved | null> {
-    if (!this.laravelRoutes.has(root)) {
-      const all: (LaravelRoute & { ref: FileRef; uses: Map<string, string> })[] = [];
-      for (const [file, prefix] of [["web.php", ""], ["api.php", "api"]]) {
-        const ref = this.f(`${root}/routes/${file}`, "f");
-        const php = ref && (await this.env.read(ref));
-        if (!php) continue;
-        const uses = new Map([...php.matchAll(/^\s*use\s+\\?([\w\\]+?)(?:\s+as\s+(\w+))?\s*;/gm)].map((m) => [m[2] ?? m[1].split("\\").pop()!, m[1]]));
-        for (const r of parseLaravelRoutes(php, prefix)) all.push({ ...r, ref: ref!, uses });
-      }
-      this.laravelRoutes.set(root, all);
+  /** file of a class: composer's autoload_psr4.php (app and vendor), else App\ -> app/ */
+  private async classFile(root: string, fqcn: string): Promise<string | null> {
+    if (!this.psr4s.has(root)) {
+      const ref = this.f(`${root}/vendor/composer/autoload_psr4.php`, "f");
+      this.psr4s.set(root, ref ? parsePsr4((await this.env.read(ref)) ?? "", root) : []);
     }
-    const r = matchLaravel(this.laravelRoutes.get(root)!, method, segs.join("/"));
-    if (!r) return null;
-    if (!r.ctl) return { fileId: r.ref.id, line: r.line, symbol: "closure", method: "route" };
-    // FQCN, else a `use` import, else relative to the default controller namespace (also what 'Admin\C@m' strings mean)
-    const full = r.ctl.startsWith("App\\") ? r.ctl : r.uses.get(r.ctl) ?? `App\\Http\\Controllers\\${r.ctl}`;
-    const p = `${root}/app/${full.replace(/^App\\/, "").replace(/\\/g, "/")}.php`;
+    const rel = (ns: string) => fqcn.slice(ns.length).replace(/\\/g, "/") + ".php";
+    for (const [ns, dirs] of this.psr4s.get(root)!) {
+      if (!fqcn.startsWith(ns)) continue;
+      const p = dirs.map((d) => posix.join(d, rel(ns))).find((x) => this.f(x, "f"));
+      if (p) return p;
+    }
+    const app = `${root}/app/${rel("App\\")}`;
+    return fqcn.startsWith("App\\") && this.f(app, "f") ? app : null;
+  }
+
+  /** a route's controller as FQCN: App\..., a `use` import, an existing FQCN, else relative to the group namespace (or the file's) */
+  private async fqcn(root: string, r: LaravelEntry): Promise<string> {
+    const c = r.ctl!;
+    if (c.startsWith("App\\")) return c;
+    const [first, ...rest] = c.split("\\");
+    const u = r.uses.get(first);
+    if (u) return [u, ...rest].join("\\");
+    if (rest.length && (await this.classFile(root, c))) return c;
+    return r.ns ? `${r.ns}\\${c}` : r.fileNs ? `${r.fileNs}\\${c}` : c;
+  }
+
+  /** `function method(` in the class, else in a trait it uses (laravel/ui's AuthenticatesUsers & co); line null when neither has it */
+  private async methodIn(root: string, ref: FileRef, method: string): Promise<{ ref: FileRef; line: number | null }> {
+    const line = await this.methodLine(ref, method);
+    const ls = line ? null : await this.fileLines(ref);
+    if (!ls) return { ref, line };
+    const { uses, ns } = phpImports(ls.join("\n"));
+    for (const t of classTraits(ls)) {
+      const [first, ...rest] = t.replace(/^\\/, "").split("\\");
+      const full = t.startsWith("\\") ? t.slice(1) : uses.has(first) ? [uses.get(first)!, ...rest].join("\\") : ns ? `${ns}\\${t}` : t;
+      const p = await this.classFile(root, full);
+      const tref = p ? this.f(p, "f") : undefined;
+      const tl = tref ? await this.methodLine(tref, method) : null;
+      if (tl) return { ref: tref!, line: tl };
+    }
+    return { ref, line: null };
+  }
+
+  /** config('file.key') of the app: the literal value of `'key' => ...` in config/<file>.php (shortcut: last key segment only, first match) */
+  private async laravelConfig(root: string): Promise<(key: string) => string | null> {
+    const files = new Map<string, string>();
+    for (const [p, ref] of this.env.index) {
+      const x = p.startsWith(`${root}/config/`) && /^([\w-]+)\.php$/.exec(p.slice(root.length + 8));
+      if (x && ref.type === "f") files.set(x[1], (await this.env.read(ref)) ?? "");
+    }
+    return (key) => {
+      const [file, ...rest] = key.split(".");
+      const php = files.get(file);
+      const k = rest.pop();
+      if (!php || !k) return null;
+      const x = new RegExp(String.raw`^\s*(['"])${k.replace(/[^\w-]/g, "")}\1\s*=>\s*(.+?)\s*,?\s*(?://.*)?$`, "m").exec(php);
+      return x ? val(x[2]) : null;
+    };
+  }
+
+  /**
+   * The app's route table in registration order: routes of package service providers first (inline Route:: calls and their
+   * loadRoutesFrom files: Fortify, Jetstream, Livewire, Sanctum, ...; they register while providers boot), then routes/web.php and api.php.
+   */
+  private async laravelTable(root: string): Promise<LaravelEntry[]> {
+    const cached = this.laravelRoutes.get(root);
+    if (cached) return cached;
+    const list: LaravelEntry[] = [];
+    const keys = new Map<string, number>();
+    const add = (rs: LaravelRoute[], ref: FileRef, php: string) => {
+      const { uses, ns } = phpImports(php);
+      for (const r of rs) addRoute(list, keys, { ...r, ref, uses, fileNs: ns });
+    };
+    const text = async (p: string) => { const ref = this.f(p, "f"); const php = ref && (await this.env.read(ref)); return php ? { ref: ref!, php } : null; };
+    const pk = await text(`${root}/bootstrap/cache/packages.php`);
+    if (pk) {
+      const config = await this.laravelConfig(root);
+      const providers = packageProviders(pk.php, (await text(`${root}/config/app.php`))?.php ?? "");
+      for (const cls of providers) {
+        const p = await this.classFile(root, cls);
+        const src = p && (await text(p));
+        if (!src) continue;
+        const { routes, includes } = parseLaravelRoutes(src.php, { config, dir: posix.dirname(p!) });
+        add(routes, src.ref, src.php);
+        for (const inc of includes) {
+          const f = await text(inc.path);
+          if (f) add(parseLaravelRoutes(f.php, { prefix: inc.prefix, ns: inc.ns, config, dir: posix.dirname(inc.path) }).routes, f.ref, f.php);
+        }
+      }
+    }
+    for (const [file, prefix] of [["web.php", ""], ["api.php", "api"]]) {
+      const f = await text(`${root}/routes/${file}`);
+      // relative controller names resolve against the default controller namespace (also what 'Admin\C@m' strings mean)
+      if (f) add(parseLaravelRoutes(f.php, { prefix, ns: "App\\Http\\Controllers", dir: `${root}/routes` }).routes, f.ref, f.php);
+    }
+    this.laravelRoutes.set(root, list);
+    return list;
+  }
+
+  private async laravelTarget(root: string, r: LaravelEntry): Promise<Resolved> {
+    if (!r.ctl) return { fileId: r.ref.id, line: r.line, symbol: r.action ?? "closure", method: "route" };
+    const full = await this.fqcn(root, r);
     const symbol = `${full.split("\\").pop()}::${r.action}`;
-    const ref = this.f(p, "f");
-    // controller not acquired: the route line is still the best evidence
-    return ref ? { fileId: ref.id, line: await this.methodLine(ref, r.action!), symbol, method: "route" } : { fileId: r.ref.id, line: r.line, symbol, method: "route" };
+    const p = await this.classFile(root, full);
+    const ref = p ? this.f(p, "f") : undefined;
+    if (!ref) return { fileId: r.ref.id, line: r.line, symbol, method: "route" }; // controller not acquired: the route line is still the best evidence
+    const m = await this.methodIn(root, ref, r.action!);
+    return { fileId: m.ref.id, line: m.line, symbol, method: "route" };
+  }
+
+  private async laravel(root: string, method: string, segs: string[]): Promise<Resolved | null> {
+    const list = await this.laravelTable(root);
+    const uri = segs.join("/");
+    const r = matchLaravel(list, method, uri);
+    if (r) return this.laravelTarget(root, r);
+    if (method.toUpperCase() !== "POST") return null;
+    // HTML forms send PUT/PATCH/DELETE as POST + _method, which the access log does not show
+    const alts = [...new Map((["PUT", "PATCH", "DELETE"].map((v) => matchLaravel(list, v, uri)).filter(Boolean) as LaravelEntry[]).map((x) => [`${x.ctl}@${x.action}`, x])).values()];
+    if (alts.length === 1) return this.laravelTarget(root, alts[0]);
+    if (!alts.length) return null;
+    // update or destroy: the access log cannot tell, so the route line with both names
+    const names = await Promise.all(alts.map(async (x) => (x.ctl ? `${(await this.fqcn(root, x)).split("\\").pop()}::${x.action}` : x.action ?? "closure")));
+    const cls = names.map((n) => n.split("::")[0]);
+    const symbol = cls.every((c) => c === cls[0]) && names[0].includes("::") ? `${cls[0]}::${names.map((n) => n.split("::")[1]).join("|")}` : names.join("|");
+    return { fileId: alts[0].ref.id, line: alts[0].line, symbol, method: "route" };
   }
 
   /**
@@ -278,7 +385,8 @@ export class Resolver {
     if (direct?.type === "d" || (n.dir && !front) || !segs.length) {
       if (lv && !segs.length) { const r = await this.laravel(lv, req.method ?? "", []); if (r) return r; }
       // CI3 at the docroot: / runs default_controller
-      if (!segs.length && this.f(`${base}/system/core/CodeIgniter.php`, "f") && this.f(`${base}/index.php`, "f")) { const r = await this.route(base, []); if (r) return r; }
+      const ci = !segs.length && this.f(`${base}/index.php`, "f") ? await this.ci(`${base}/index.php`) : null;
+      if (ci) { const r = await this.route(ci, []); if (r) return r; }
       for (const name of vhost.directoryIndex) if (this.f(at([...segs, name]), "f")) return this.exact(at([...segs, name]));
       return null;
     }
@@ -288,10 +396,10 @@ export class Resolver {
       if (!/\.php$/i.test(segs[i])) continue;
       const script = at(segs.slice(0, i + 1));
       if (this.f(script, "f")) {
-        const root = posix.dirname(script);
         if (lv && script === front) return (await this.laravel(lv, req.method ?? "", segs.slice(i + 1))) ?? this.guess(script);
-        if (!this.f(`${root}/system/core/CodeIgniter.php`, "f")) return this.exact(script); // some other script handling PATH_INFO
-        return (await this.route(root, segs.slice(i + 1))) ?? this.guess(script);
+        const ci = await this.ci(script);
+        if (!ci) return this.exact(script); // some other script handling PATH_INFO
+        return (await this.route(ci, segs.slice(i + 1))) ?? this.guess(script);
       }
     }
 
@@ -302,7 +410,8 @@ export class Resolver {
     const last = segs[segs.length - 1];
     if (/\.[A-Za-z0-9]{1,8}$/.test(last)) return { fileId: null, line: null, symbol: last, method: "missing" }; // only counts for 2xx, see the join
     // shortcut: extension-less paths in a docroot with a CI3 index.php are routed as if .htaccess rewrote them to index.php; `?c=x&m=y` style CI URLs are not handled
-    if (this.f(`${base}/system/core/CodeIgniter.php`, "f") && this.f(`${base}/index.php`, "f")) return this.route(base, segs);
+    const ci = this.f(`${base}/index.php`, "f") ? await this.ci(`${base}/index.php`) : null;
+    if (ci) return this.route(ci, segs);
     // WordPress pretty permalinks and unmatched Laravel paths go through the front controller
     return front ? this.guess(front) : null;
   }

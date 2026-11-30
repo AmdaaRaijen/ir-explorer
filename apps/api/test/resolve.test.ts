@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { incidentDb, rows } from "../src/db.js";
 import { idle } from "../src/import.js";
 import { DuckDBInstance } from "@duckdb/node-api";
-import { ROUTE_KEY, Resolver, applyRoutes, normalizeUrlPath, parseRoutes, type FileRef } from "../src/resolve.js";
+import { ROUTE_KEY, Resolver, applyRoutes, ciFolder, normalizeUrlPath, parseRoutes, type FileRef } from "../src/resolve.js";
 import { buildApp } from "../src/server.js";
 import type { Vhost } from "../src/vhost.js";
 import { FIXTURE, useTmp } from "./helpers.js";
@@ -191,6 +191,93 @@ describe("Resolver", () => {
     expect(await r.resolve(vh, "/index.php/users/7", { method: "GET" })).toMatchObject({ symbol: "UserController::show" });
     expect(await r.resolve(vh, "/css/app.css")).toMatchObject({ method: "exact" });
     expect(await r.resolve(vh, "/x.php")).toMatchObject({ method: "missing" });
+  });
+
+  it("Laravel: group prefixes (no false link), resources with method spoofing, Auth::routes through a vendor trait, package routes first", async () => {
+    const L = "/srv/app";
+    const WEB = [
+      "<?php",
+      "use App\\Http\\Controllers\\VehicleController;",
+      "Route::group(['prefix' => 'clients'], function(){",
+      "    route::get('/profile', [ClientController::class, 'profile']);",
+      "});",
+      "Auth::routes(['register' => false]);",
+      "Route::group(['middleware' => ['auth']], function () {",
+      "    Route::get('profile', 'App\\Http\\Controllers\\ProfileController@index');",
+      "    Route::resource('vehicles', VehicleController::class);",
+      "    Route::put('notes/{id}', [NoteController::class, 'save']);",
+      "});",
+      "Route::get('/login', [ShadowController::class, 'x']);", // after Auth::routes: replaces its GET login in place
+    ].join("\n");
+    const ctl = (name: string, body: string) => `<?php\nnamespace App\\Http\\Controllers;\nclass ${name}\n{\n${body}\n}`;
+    const PSR4 = "<?php\nreturn array(\n    'Laravel\\\\Fortify\\\\' => array($vendorDir . '/laravel/fortify/src'),\n    'Illuminate\\\\Foundation\\\\Auth\\\\' => array($vendorDir . '/laravel/ui/auth-backend'),\n    'App\\\\' => array($baseDir . '/app'),\n);";
+    const PROVIDER = [
+      "<?php", "namespace Laravel\\Fortify;", "use Illuminate\\Support\\Facades\\Route;", "class FortifyServiceProvider {", "  public function boot() {",
+      "    Route::group(['namespace' => 'Laravel\\Fortify\\Http\\Controllers', 'prefix' => config('fortify.prefix')], function () {",
+      "      $this->loadRoutesFrom(__DIR__.'/../routes/routes.php');", "    });",
+      "    Route::get('/livewire/livewire.js', [Assets::class, 'source']);", "  }", "}",
+    ].join("\n");
+    const FROUTES = "<?php\nuse Laravel\\Fortify\\Http\\Controllers\\RegisteredUserController;\nRoute::get(RoutePath::for('register', '/register'), [RegisteredUserController::class, 'create']);\nRoute::post('/two-factor', [TwoFactorController::class, 'store']);";
+    const { r, id } = env([
+      [L, "d"], [`${L}/artisan`, "f", ""], [`${L}/routes`, "d"], [`${L}/public`, "d"], [`${L}/public/index.php`, "f", "<?php"],
+      [`${L}/routes/web.php`, "f", WEB],
+      [`${L}/app/Http/Controllers/ClientController.php`, "f", ctl("ClientController", "    public function profile() {}")],
+      [`${L}/app/Http/Controllers/ProfileController.php`, "f", ctl("ProfileController", "    public function index() {}")],
+      [`${L}/app/Http/Controllers/VehicleController.php`, "f", ctl("VehicleController", "    public function store() {}\n    public function update() {}\n    public function destroy() {}")],
+      [`${L}/app/Http/Controllers/Auth/LoginController.php`, "f", "<?php\nnamespace App\\Http\\Controllers\\Auth;\nuse Illuminate\\Foundation\\Auth\\AuthenticatesUsers;\nclass LoginController\n{\n    use AuthenticatesUsers;\n}"],
+      [`${L}/vendor/laravel/ui/auth-backend/AuthenticatesUsers.php`, "f", "<?php\nnamespace Illuminate\\Foundation\\Auth;\ntrait AuthenticatesUsers\n{\n    public function login() {}\n}"],
+      [`${L}/vendor/composer/autoload_psr4.php`, "f", PSR4],
+      [`${L}/bootstrap/cache/packages.php`, "f", "<?php return array ( 'laravel/fortify' => array ( 'providers' => array ( 0 => 'Laravel\\\\Fortify\\\\FortifyServiceProvider', ), ), );"],
+      [`${L}/config/fortify.php`, "f", "<?php\nreturn [\n    'prefix' => '',\n];"],
+      [`${L}/vendor/laravel/fortify/src/FortifyServiceProvider.php`, "f", PROVIDER],
+      [`${L}/vendor/laravel/fortify/routes/routes.php`, "f", FROUTES],
+      [`${L}/vendor/laravel/fortify/src/Http/Controllers/RegisteredUserController.php`, "f", "<?php\nclass RegisteredUserController\n{\n    public function create() {}\n}"],
+    ]);
+    const vh = vhost({ documentRoot: `${L}/public` });
+    const C = (n: string) => id(`${L}/app/Http/Controllers/${n}.php`);
+    // the route inside the 'clients' group is not /profile any more
+    expect(await r.resolve(vh, "/profile", { method: "GET" })).toEqual({ fileId: C("ProfileController"), line: 5, symbol: "ProfileController::index", method: "route" });
+    expect(await r.resolve(vh, "/clients/profile", { method: "GET" })).toMatchObject({ fileId: C("ClientController"), symbol: "ClientController::profile" });
+    expect(await r.resolve(vh, "/vehicles", { method: "POST" })).toMatchObject({ fileId: C("VehicleController"), line: 5, symbol: "VehicleController::store" });
+    expect(await r.resolve(vh, "/vehicles/5", { method: "PUT" })).toMatchObject({ line: 6, symbol: "VehicleController::update" });
+    // POST + _method: one candidate is a plain route, two (update or destroy) point at the route line with both names
+    expect(await r.resolve(vh, "/notes/5", { method: "POST" })).toMatchObject({ symbol: "NoteController::save", method: "route" });
+    expect(await r.resolve(vh, "/vehicles/5", { method: "POST" })).toEqual({ fileId: id(`${L}/routes/web.php`), line: 9, symbol: "VehicleController::update|destroy", method: "route" });
+    expect(await r.resolve(vh, "/vehicles/5", { method: "GET" })).toEqual({ fileId: C("VehicleController"), line: null, symbol: "VehicleController::show", method: "route" }); // method not in the file
+    // Auth::routes(): the method lives in a trait the controller uses
+    expect(await r.resolve(vh, "/login", { method: "POST" })).toEqual({ fileId: id(`${L}/vendor/laravel/ui/auth-backend/AuthenticatesUsers.php`), line: 5, symbol: "LoginController::login", method: "route" });
+    expect(await r.resolve(vh, "/login", { method: "GET" })).toMatchObject({ symbol: "ShadowController::x" });
+    expect(await r.resolve(vh, "/password/reset/abc", { method: "GET" })).toMatchObject({ symbol: "ResetPasswordController::showResetForm", method: "route" });
+    // package routes: loadRoutesFrom inside the provider's group, controllers by psr4, inline routes of the provider
+    expect(await r.resolve(vh, "/register", { method: "GET" })).toEqual({ fileId: id(`${L}/vendor/laravel/fortify/src/Http/Controllers/RegisteredUserController.php`), line: 4, symbol: "RegisteredUserController::create", method: "route" });
+    expect(await r.resolve(vh, "/two-factor", { method: "POST" })).toMatchObject({ fileId: id(`${L}/vendor/laravel/fortify/routes/routes.php`), line: 4, symbol: "TwoFactorController::store" });
+    expect(await r.resolve(vh, "/livewire/livewire.js", { method: "HEAD" })).toMatchObject({ method: "route", symbol: "Assets::source" }); // not `missing`
+    expect(await r.resolve(vh, "/nothing.js", { method: "GET" })).toMatchObject({ method: "missing" });
+  });
+
+  it("CI3 production layout: index.php alone in public/, system and application where its variables point", async () => {
+    const B = "/var/www/news";
+    const INDEX = "<?php\n\t$system_path = __DIR__.'/../system';\n\t$application_folder = __DIR__.'/../application';\n\t$system_path = $_temp.DIRECTORY_SEPARATOR;";
+    const NEWS = "<?php\nclass News extends CI_Controller {\n  public function index() {}\n  public function view($slug) {}\n}";
+    const { r, id } = env([
+      [`${B}/public`, "d"], [`${B}/public/index.php`, "f", INDEX], [`${B}/system/core/CodeIgniter.php`, "f", "<?php"],
+      [`${B}/application`, "d"], [`${B}/application/config/routes.php`, "f", "<?php\n$route['default_controller'] = 'news/index';\n$route['news/(:any)'] = 'news/view/$1';"],
+      [`${B}/application/controllers`, "d"], [`${B}/application/controllers/News.php`, "f", NEWS],
+    ]);
+    const vh = vhost({ documentRoot: `${B}/public` });
+    const N = id(`${B}/application/controllers/News.php`);
+    expect(await r.resolve(vh, "/")).toEqual({ fileId: N, line: 3, symbol: "News::index", method: "route" });
+    expect(await r.resolve(vh, "/news/hello-world")).toEqual({ fileId: N, line: 4, symbol: "News::view", method: "route" });
+    expect(await r.resolve(vh, "/index.php/news/x")).toMatchObject({ symbol: "News::view" });
+    expect(await r.resolve(vh, "/nope")).toBeNull();
+    // relative forms, and the application folder relative to system
+    expect(ciFolder("<?php\n$system_path = '../system';", "system_path", ["/a/public"])).toEqual(["/a/system"]);
+    expect(ciFolder("<?php\n$system_path = '/opt/ci/system/';", "system_path", ["/a/public"])).toEqual(["/opt/ci/system"]);
+    expect(ciFolder("<?php\n$application_folder = 'app';", "application_folder", ["/a/public", "/a/system"])).toEqual(["/a/public/app", "/a/system/app"]);
+    expect(ciFolder("<?php\n$system_path = $x;", "system_path", ["/a/public"])).toEqual([]);
+    // a plain PHP site with an index.php is not mistaken for CodeIgniter
+    const plain = env([["/var/www/p", "d"], ["/var/www/p/index.php", "f", "<?php echo 1;"]]);
+    expect(await plain.r.resolve(vhost({ documentRoot: "/var/www/p" }), "/x")).toBeNull();
   });
 
   it("WordPress: admin-ajax action -> wp_ajax_ callback, wp-json / rest_route -> register_rest_route, else guess index.php", async () => {
