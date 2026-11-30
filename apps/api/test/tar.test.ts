@@ -67,6 +67,20 @@ describe("tar reader", () => {
     expect(everything(path.join(t.dir, "out")).map((p) => path.basename(p))).toEqual(["good.txt"]);
   });
 
+  it("a hardlink to a file already extracted becomes a read-only copy of it; to anything else (unsafe, unknown, later) it is skipped", async () => {
+    const s = await run(tar(
+      entry({ name: "usr/lib/a.service", data: "[Unit]\n" }),
+      entry({ name: "lib/a.service", type: "1", linkname: "usr/lib/a.service" }),
+      entry({ name: "evil", type: "1", linkname: "../../etc/passwd" }), entry({ name: "abs", type: "1", linkname: "/etc/passwd" }),
+      entry({ name: "../out", type: "1", linkname: "usr/lib/a.service" }), entry({ name: "nope", type: "1", linkname: "not/there" }),
+      entry({ name: "usr/lib/a.service", type: "1", linkname: "usr/lib/a.service" }), // never overwrites an extracted file
+    ));
+    expect(readFileSync(out("lib/a.service"), "utf8")).toBe("[Unit]\n");
+    expect(statSync(out("lib/a.service")).mode & 0o222).toBe(0);
+    expect(s).toMatchObject({ files: 2, bytes: 14, skipped: { hardlinks: 5, unsafe: 0 } });
+    expect(everything(path.join(t.dir, "out")).map((p) => path.relative(path.join(t.dir, "out"), p).replace(/\\/g, "/")).sort()).toEqual(["lib/a.service", "usr/lib/a.service"]);
+  });
+
   it("a write through a symlink entry is impossible: the symlink is never created", async () => {
     await run(tar(entry({ name: "sneaky", type: "2", linkname: "../outside" }), entry({ name: "sneaky/pwn.txt", data: "x" })));
     expect(existsSync(path.join(t.dir, "outside"))).toBe(false);

@@ -1,5 +1,5 @@
 import { createWriteStream } from "node:fs";
-import { chmod, mkdir } from "node:fs/promises";
+import { chmod, copyFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { once } from "node:events";
 
@@ -51,7 +51,9 @@ function parsePax(data: Buffer): Record<string, string> {
 /**
  * Minimal tar reader (ustar prefix, GNU 'L' long names, pax 'x' path/size) that extracts regular files and directories only.
  * Anything that could escape the destination or create something other than a plain file is skipped and counted:
- * absolute paths, `..`, symlinks (never created), hardlinks, devices and fifos. `maxBytes` bounds the extracted data (bomb guard).
+ * absolute paths, `..`, symlinks (never created), devices and fifos. A hardlink to a file already extracted from the same archive is
+ * extracted as a copy of it (GNU tar stores the second name of an inode that way); other hardlinks are skipped.
+ * `maxBytes` bounds the extracted data (bomb guard).
  * shortcut: sparse files ('S') and multi-volume archives are not supported; modes are kept but owners are not.
  */
 export async function extractTar(src: AsyncIterable<Buffer>, dest: string, opts: { maxBytes: number }): Promise<TarStats> {
@@ -75,7 +77,9 @@ export async function extractTar(src: AsyncIterable<Buffer>, dest: string, opts:
   await mkdir(root, { recursive: true });
   const dirModes: [string, number][] = [];
   let longName: string | null = null;
+  let longLink: string | null = null;
   let pax: Record<string, string> = {};
+  const extracted = new Map<string, { abs: string; size: number }>(); // safe relative name -> extracted file
 
   for (;;) {
     const h = await take(BLOCK);
@@ -102,14 +106,30 @@ export async function extractTar(src: AsyncIterable<Buffer>, dest: string, opts:
       const data = (await take(padded)).subarray(0, size);
       if (data.length < size) throw new Error("unexpected end of archive");
       if (type === "L") longName = cstr(data);
+      else if (type === "K") longLink = cstr(data);
       else if (type === "x") pax = parsePax(data);
       continue;
     }
+    const link = pax.linkpath ?? longLink ?? cstr(h.subarray(157, 257));
     longName = null;
+    longLink = null;
     pax = {};
 
     if (type === "2") { stats.skipped.symlinks++; await skip(padded); continue; }
-    if (type === "1") { stats.skipped.hardlinks++; await skip(padded); continue; }
+    if (type === "1") {
+      await skip(padded);
+      const rel = safeRelPath(name), src = safeRelPath(link);
+      const from = src ? extracted.get(src) : undefined;
+      const target = rel ? path.resolve(root, rel) : null;
+      if (!rel || !from || !target || !target.startsWith(root + path.sep) || extracted.has(rel)) { stats.skipped.hardlinks++; continue; }
+      if (stats.bytes + from.size > opts.maxBytes) throw new Error(`extracted size exceeds the limit of ${opts.maxBytes} bytes`);
+      await mkdir(path.dirname(target), { recursive: true });
+      await copyFile(from.abs, target);
+      extracted.set(rel, { abs: target, size: from.size });
+      stats.files++;
+      stats.bytes += from.size;
+      continue;
+    }
     const isDir = type === "5";
     const isFile = type === "0" || type === "7";
     if (!isDir && !isFile) { stats.skipped.special++; await skip(padded); continue; }
@@ -143,6 +163,7 @@ export async function extractTar(src: AsyncIterable<Buffer>, dest: string, opts:
     await once(ws, "finish");
     await skip(padded - size);
     await chmod(target, (mode || 0o644) & 0o555); // extracted evidence is read-only
+    extracted.set(rel, { abs: target, size });
     stats.files++;
     stats.bytes += size;
   }
