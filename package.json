@@ -1,6 +1,7 @@
 {
   "name": "ir-explorer",
   "private": true,
+  "license": "MIT",
   "packageManager": "pnpm@10.12.1",
   "scripts": {
     "dev": "pnpm -r --parallel --filter ./apps/* dev",
