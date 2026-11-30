@@ -21,7 +21,7 @@ const ORIGIN = String.raw` in (/\S+?)(?: on line |:)(\d+)`;
  * shortcut: one fixed offset per host (no DST); IPv6 clients without a port lose their last group; upgrade when real logs need it.
  */
 export async function ingestErrorLog(c: DuckDBConnection, f: LogRef, offset: string): Promise<number> {
-  const n = await stageLines(c, f.storedPath);
+  const n = await stageLines(c, f.storedPath, f.skipLines);
   const dataset = f.path.startsWith("/var/log/nginx/") ? "nginx.error" : /php/.test(f.path) ? "php.error" : "apache.error";
   await c.run(
     `INSERT INTO events (id, host_id, acquisition_id, file_id, line_no, "@timestamp", "event.dataset", message, "source.ip",

@@ -21,6 +21,7 @@ const DEFAULT_COLS: [RegExp, string[]][] = [
   [/\.access$/, WEB],
   [/^mysql\./, ["log.level", "event.action", "user.name", "source.ip", "message"]],
   [/\.error$/, ["log.level", "source.ip", "ir.code.symbol", "message"]],
+  [/^(?:laravel|codeigniter)\.log$/, ["log.level", "ir.code.symbol", "message"]],
   [/^system\.package$/, ["event.action", "package.name", "package.version", "package.architecture"]],
   [/^system\./, SYSTEM],
   [/^other\./, ["event.dataset", "log.level", "process.name", "message"]],

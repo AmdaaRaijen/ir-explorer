@@ -49,19 +49,21 @@ const unescape = (e: string) =>
   String.raw`regexp_replace(regexp_replace(regexp_replace(${e}, '\\\\', '%5C', 'g'), '\\"', '%22', 'g'), '\\x([0-9a-fA-F]{2})', '%\1', 'g')`;
 const DECODE = `try(url_decode(replace(${unescape(nd("r.target"))}, '+', ' ')))`;
 
-export interface LogRef { hostId: string; acquisitionId: string; fileId: string; path: string; storedPath: string }
+/** skipLines: lines 1..n of this file were already ingested from an earlier acquisition of the same, since grown, log (see import.ts) */
+export interface LogRef { hostId: string; acquisitionId: string; fileId: string; path: string; storedPath: string; skipLines?: number }
 
-/** stream one file into TEMP TABLE stage_lines(line_no, message); returns the line count */
-export async function stageLines(c: DuckDBConnection, storedPath: string): Promise<number> {
+/** stream one file into TEMP TABLE stage_lines(line_no, message), lines after `skip` only; returns the line count of the whole file */
+export async function stageLines(c: DuckDBConnection, storedPath: string, skip = 0): Promise<number> {
   await c.run(`CREATE OR REPLACE TEMP TABLE stage_lines(line_no INTEGER, message VARCHAR)`);
   const app = await c.createAppender("stage_lines");
   let n = 0;
   try {
     for await (const [no, l] of lines(storedPath)) {
+      n = no;
+      if (no <= skip) continue;
       app.appendInteger(no);
       app.appendVarchar(l);
       app.endRow();
-      n = no;
     }
   } finally {
     app.closeSync();
@@ -71,7 +73,7 @@ export async function stageLines(c: DuckDBConnection, storedPath: string): Promi
 
 /** Stream one file into a temp table, then parse it with DuckDB SQL into events. Returns the line count. */
 export async function ingestAccessLog(c: DuckDBConnection, f: LogRef): Promise<number> {
-  const n = await stageLines(c, f.storedPath);
+  const n = await stageLines(c, f.storedPath, f.skipLines);
   const dataset = f.path.startsWith("/var/log/nginx/") ? "nginx.access" : /^\/var\/log\/tomcat\d*\//.test(f.path) ? "tomcat.access" : "apache.access";
   await c.run(
     `INSERT INTO events (id, host_id, acquisition_id, file_id, line_no, "@timestamp", "event.dataset", message, "source.ip", "http.request.method",

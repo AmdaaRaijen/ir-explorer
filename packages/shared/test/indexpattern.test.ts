@@ -21,6 +21,7 @@ describe("index patterns", () => {
     expect(defaultCols("system.*", DS)).toEqual(defaultCols("system.auth", DS)); // auth + syslog share their columns
     expect(defaultCols("system.auth", DS)).toContain("event.outcome");
     expect(defaultCols("auditd.log", DS)[0]).toBe("event.action");
+    expect(defaultCols("laravel.log*,codeigniter.log*", ["laravel.log", "laravel.log.unparsed", "codeigniter.log"])).toEqual(["log.level", "ir.code.symbol", "message"]);
     expect(defaultCols("*", DS)).toEqual(["event.dataset", "message"]);
     expect(defaultCols("nothing*", DS)).toEqual(["event.dataset", "message"]);
     const MORE = [...DS, "mysql.error", "system.login", "system.package", "other.ntp", "other.tuned"];

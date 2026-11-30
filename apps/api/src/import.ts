@@ -1,13 +1,14 @@
 import type { DuckDBConnection } from "@duckdb/node-api";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { readdir, lstat, readFile } from "node:fs/promises";
+import { readdir, lstat, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { catalogDb, hid, incidentDb, rows } from "./db.js";
 import { dedupeRotations, ingestAccessLog, isAccessLogPath } from "./access.js";
+import { ingestAppLog, isAppLogPath, isLaravelLogPath, laravelLogOffset } from "./applog.js";
 import { ingestAudit, isAuditPath } from "./audit.js";
 import { ingestErrorLog, isErrorLogPath } from "./errorlog.js";
-import { ingestLogin, isLoginPath } from "./login.js";
+import { UTMP_SIZE, ingestLogin, isLoginPath } from "./login.js";
 import { ingestMysqlLog, isMysqlLogPath } from "./mysql.js";
 import { ingestOtherLog, isOtherLogPath, isTextFile } from "./otherlog.js";
 import { ingestPackageLog, isPackageLogPath } from "./package.js";
@@ -63,6 +64,46 @@ const sha256 = async (file: string) => {
   for await (const c of createReadStream(file)) h.update(c);
   return h.digest("hex");
 };
+
+/** sha256 of the first `n` bytes of a file, and how many complete lines (
+) they hold */
+async function prefixHash(file: string, n: number) {
+  const h = createHash("sha256");
+  let lines = 0;
+  if (n > 0) {
+    for await (const c of createReadStream(file, { end: n - 1 }) as AsyncIterable<Buffer>) {
+      h.update(c);
+      for (let i = c.indexOf(10); i >= 0; i = c.indexOf(10, i + 1)) lines++;
+    }
+  }
+  return { sha: h.digest("hex"), lines };
+}
+
+/**
+ * The same log taken again later (another acquisition of this host, same path) has grown: its first bytes are exactly the earlier copy.
+ * Returns how many leading lines (wtmp: records) are already ingested from that copy, or "all" when this copy is itself the start of a
+ * later one. Rotated or truncated logs do not match and are ingested in full; .gz rotations do not change (same sha256, skipped before).
+ */
+async function alreadyIngested(c: DuckDBConnection, hostId: string, acqId: string, p: string, file: string, sha: string | null): Promise<number | "all"> {
+  if (p.endsWith(".gz") || !sha) return 0;
+  const earlier = (await c.runAndReadAll(
+    `SELECT f.stored_path, f.sha256 FROM files f WHERE f.host_id = $1 AND f.path = $2 AND f.acquisition_id <> $3 AND f.type = 'f'
+       AND f.stored_path IS NOT NULL AND f.sha256 IS NOT NULL AND EXISTS (SELECT 1 FROM events e WHERE e.file_id = f.id)`,
+    [hostId, p, acqId])).getRowObjectsJson() as { stored_path: string; sha256: string }[];
+  const size = (await stat(file)).size;
+  let skip = 0;
+  for (const e of earlier) {
+    const old = await stat(e.stored_path).then((x) => x.size, () => null); // the earlier copy must still be readable to compare
+    if (old === null || old === 0 || old === size) continue;
+    if (old > size) {
+      if ((await prefixHash(e.stored_path, size)).sha === sha) return "all";
+      continue;
+    }
+    const pre = await prefixHash(file, old);
+    if (pre.sha === e.sha256) skip = Math.max(skip, isLoginPath(p) ? Math.floor(old / UTMP_SIZE) : pre.lines);
+  }
+  return skip;
+}
 
 /**
  * Every subdirectory of the artifact dir is a prefix root (see prefixBase). Files directly in the artifact dir are indexed
@@ -172,7 +213,7 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
              CAST(atime AS TIMESTAMPTZ), CAST(ctime AS TIMESTAMPTZ) FROM stage_files`);
 
     // every file under /var/log is a log: the specific parsers first, the generic one for the rest (see ingest below)
-    const isLog = (p: string) => isAccessLogPath(p) || isErrorLogPath(p) || isOtherLogPath(p);
+    const isLog = (p: string) => isAccessLogPath(p) || isErrorLogPath(p) || isOtherLogPath(p) || isAppLogPath(p);
     const logFiles = new Map(files.filter((f) => f.type === "f" && f.stored_path && isLog(f.path)).map((f) => [f.path, f]));
     const { keep, skipped } = dedupeRotations([...logFiles.keys()]);
     for (const p of skipped) log(`skip ${a.host}:${p} (plain rotation of the same log exists)`);
@@ -190,7 +231,13 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
         log(`skip ${a.host}:${p} (same content as ${dup})`);
         continue;
       }
-      const ref = { hostId, acquisitionId: acqId, fileId: fileId(p), path: p, storedPath: f.stored_path! };
+      const grown = await alreadyIngested(c, hostId, acqId, p, f.stored_path!, f.sha256);
+      if (grown === "all") {
+        log(`skip ${a.host}:${p} (every line is in a later, longer copy of the same log)`);
+        continue;
+      }
+      if (grown > 0) log(`${a.host}:${p} lines 1..${grown} already ingested from an earlier copy of the same log`);
+      const ref = { hostId, acquisitionId: acqId, fileId: fileId(p), path: p, storedPath: f.stored_path!, skipLines: grown };
       if (isAccessLogPath(p) || isAuditPath(p)) {
         log(`${a.host}:${p} ${await (isAuditPath(p) ? ingestAudit(c, ref) : ingestAccessLog(c, ref))} lines`);
         continue;
@@ -200,8 +247,17 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
         continue;
       }
       if (offset === undefined) {
-        offset = (await hostOffset(c, hostId)) ?? "+00:00";
-        log(`${a.host}: local log times read as UTC${offset}${offset === "+00:00" ? " (no UTC offset known for this host)" : ""}`);
+        const known = await hostOffset(c, hostId);
+        offset = known ?? "+00:00";
+        log(`${a.host}: local log times read as UTC${offset}${known ? "" : " (no UTC offset known for this host)"}`);
+      }
+      if (isAppLogPath(p)) {
+        // Laravel writes in its config/app.php timezone (UTC by default), CodeIgniter in PHP's, i.e. the host's
+        const root = isLaravelLogPath(p) ? p.slice(0, p.lastIndexOf("/storage/logs/")) : null;
+        const conf = root ? files.find((x) => x.path === `${root}/config/app.php` && x.stored_path) : undefined;
+        const off = (conf && laravelLogOffset(await readFile(conf.stored_path!, "utf8"))) || offset;
+        log(`${a.host}:${p} ${await ingestAppLog(c, ref, off)} lines`);
+        continue;
       }
       if (isErrorLogPath(p)) {
         log(`${a.host}:${p} ${await ingestErrorLog(c, ref, offset)} lines`);

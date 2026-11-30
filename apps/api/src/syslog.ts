@@ -41,7 +41,7 @@ export function localMonth(mtime: string, offset: string) {
  * shortcut: one fixed offset per host (no DST), and a file spanning more than a year without a line every month gets the older years wrong.
  */
 export async function ingestSyslog(c: DuckDBConnection, f: LogRef, offset: string, ref: { year: number; month: number }): Promise<number> {
-  const n = await stageLines(c, f.storedPath);
+  const n = await stageLines(c, f.storedPath, f.skipLines);
   const dataset = AUTH.test(f.path) ? "system.auth" : "system.syslog";
   await c.run(
     `INSERT INTO events (id, host_id, acquisition_id, file_id, line_no, "@timestamp", "event.dataset", message, "source.ip", "user.name",

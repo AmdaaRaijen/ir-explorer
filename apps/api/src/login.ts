@@ -6,7 +6,8 @@ import type { LogRef } from "./access.js";
 export const isLoginPath = (p: string) => /^\/var\/log\/[bw]tmp(?:[.-][^/]*)?$/.test(p) && !/\.(tar|sha256|bz2|xz|zip|zst)$/.test(p);
 
 // glibc struct utmp on Linux (x86_64 and i386 alike): 384 bytes, little endian
-const SIZE = 384;
+export const UTMP_SIZE = 384;
+const SIZE = UTMP_SIZE;
 const TYPES = ["EMPTY", "RUN_LVL", "BOOT_TIME", "NEW_TIME", "OLD_TIME", "INIT_PROCESS", "LOGIN_PROCESS", "USER_PROCESS", "DEAD_PROCESS", "ACCOUNTING"];
 const str = (b: Buffer, at: number, len: number) => { const s = b.subarray(at, at + len); const z = s.indexOf(0); return s.toString("utf8", 0, z < 0 ? len : z); };
 
@@ -68,8 +69,8 @@ export async function ingestLogin(c: DuckDBConnection, f: LogRef): Promise<numbe
     `INSERT INTO events (id, host_id, acquisition_id, file_id, line_no, "@timestamp", "event.dataset", message, "source.ip", "user.name", "process.pid", "event.action", "event.outcome")
      SELECT left(sha1($1 || '|' || $2 || '|' || CAST(line_no AS INTEGER)), 32), $3, $1, $4, CAST(line_no AS INTEGER), CASE WHEN ts > 0 THEN to_timestamp(ts) END,
        CASE WHEN action IS NULL THEN 'system.login.unparsed' ELSE 'system.login' END, message, ip, usr, CAST(pid AS INTEGER), action, outcome
-     FROM stage_login`,
-    [f.acquisitionId, f.path, f.hostId, f.fileId],
+     FROM stage_login WHERE line_no > $5`,
+    [f.acquisitionId, f.path, f.hostId, f.fileId, f.skipLines ?? 0],
   );
   return records.length + (tail ? 1 : 0);
 }

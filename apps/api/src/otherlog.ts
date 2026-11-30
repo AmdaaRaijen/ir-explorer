@@ -65,7 +65,7 @@ const LEVEL = String.raw`(?:^|[\s\[(<|])(emerg|alert|critical|crit|fatal|severe|
  * shortcut: one format list for every file, no per-product parsing; add a dedicated parser when a log matters for an investigation.
  */
 export async function ingestOtherLog(c: DuckDBConnection, f: LogRef, offset: string, ref: { year: number; month: number }): Promise<number> {
-  const n = await stageLines(c, f.storedPath);
+  const n = await stageLines(c, f.storedPath, f.skipLines);
   await c.run(
     `INSERT INTO events (id, host_id, acquisition_id, file_id, line_no, "@timestamp", "event.dataset", message, "log.level", "process.name", "process.pid")
      WITH x AS (

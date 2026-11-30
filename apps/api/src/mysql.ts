@@ -18,7 +18,7 @@ const DENIED = String.raw`Access denied for user ''([^'']*)''@''([^'']*)''`;
  * shortcut: multi-line entries (InnoDB dumps, stack traces) stay one unparsed event per continuation line.
  */
 export async function ingestMysqlLog(c: DuckDBConnection, f: LogRef, offset: string): Promise<number> {
-  const n = await stageLines(c, f.storedPath);
+  const n = await stageLines(c, f.storedPath, f.skipLines);
   await c.run(
     `INSERT INTO events (id, host_id, acquisition_id, file_id, line_no, "@timestamp", "event.dataset", message, "log.level", "user.name", "source.ip", "event.action", "event.outcome")
      WITH x AS (

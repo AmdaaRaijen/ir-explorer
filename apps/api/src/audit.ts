@@ -16,7 +16,7 @@ const field = (k: string) => `NULLIF(NULLIF(COALESCE(NULLIF(regexp_extract(rest,
  * shortcut: hex-encoded values (acct=726F6F74, proctitle=) are kept as written; records of one event (same serial) are not merged.
  */
 export async function ingestAudit(c: DuckDBConnection, f: LogRef): Promise<number> {
-  const n = await stageLines(c, f.storedPath);
+  const n = await stageLines(c, f.storedPath, f.skipLines);
   await c.run(
     `INSERT INTO events (id, host_id, acquisition_id, file_id, line_no, "@timestamp", "event.dataset", message, "source.ip", "user.name",
        "process.pid", "process.name", "event.action", "event.outcome")

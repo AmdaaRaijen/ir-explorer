@@ -14,7 +14,7 @@ const NEVRA = String.raw`^(?:\d+:)?(.+)-([^-]+-[^-]+)\.([^.]+)$`;
  * architecture. The year is counted back from the file's mtime like syslog (`ref`), times are host local (`offset`).
  */
 export async function ingestPackageLog(c: DuckDBConnection, f: LogRef, offset: string, ref: { year: number; month: number }): Promise<number> {
-  const n = await stageLines(c, f.storedPath);
+  const n = await stageLines(c, f.storedPath, f.skipLines);
   await c.run(
     `INSERT INTO events (id, host_id, acquisition_id, file_id, line_no, "@timestamp", "event.dataset", message, "event.action",
        "package.name", "package.version", "package.architecture")
