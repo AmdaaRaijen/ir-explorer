@@ -2,6 +2,8 @@
 
 Incident response workbench for compromised web servers. Ingest the logs and source code you acquired from a server, query them like Kibana Discover, and click from any web request to the file, line and function that served it.
 
+![A request resolved to the CodeIgniter controller method that served it](docs/screenshots/route-to-code.png)
+
 ## What it does
 
 - **Ingest** an acquisition folder or an uploaded `.tar.gz`: Apache, nginx and Tomcat access logs; Apache, nginx and PHP error logs; Laravel and CodeIgniter app logs; secure/auth, syslog, auditd, wtmp/btmp, MySQL and yum logs; every other text file under `/var/log`. Each event keeps its exact source address (`acquisition + file + line_no`); unparsed lines are kept, never dropped.
@@ -10,6 +12,22 @@ Incident response workbench for compromised web servers. Ingest the logs and sou
 - **Source view** with Monaco, linked both ways: request to line, file to every request that hit it.
 - **MCP** (`POST /mcp`): read-only tools for agents; every result is wrapped as untrusted evidence.
 - **Export** the current query as an Elasticsearch `_bulk` NDJSON body.
+
+## Screenshots
+
+Discover with a base64 payload decoded in the event detail:
+
+![Discover with an event's base64 payload decoded](docs/screenshots/discover-decode.png)
+
+Requests answered with 200 for a file no acquisition contains, listed as indicators of compromise:
+
+![Discover filtered to missing files](docs/screenshots/missing-ioc.png)
+
+Incident overview with the acquisition checklist:
+
+![Incident overview and acquisition checklist](docs/screenshots/overview.png)
+
+All data shown is synthetic.
 
 ## Evidence rules
 
