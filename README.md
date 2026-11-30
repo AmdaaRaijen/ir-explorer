@@ -1,0 +1,63 @@
+# IR Explorer
+
+Incident response workbench for compromised web servers. Ingest the logs and source code you acquired from a server, query them like Kibana Discover, and click from any web request to the file, line and function that served it.
+
+## What it does
+
+- **Ingest** an acquisition folder or an uploaded `.tar.gz`: Apache, nginx and Tomcat access logs; Apache, nginx and PHP error logs; Laravel and CodeIgniter app logs; secure/auth, syslog, auditd, wtmp/btmp, MySQL and yum logs; every other text file under `/var/log`. Each event keeps its exact source address (`acquisition + file + line_no`); unparsed lines are kept, never dropped.
+- **Discover**: KQL-subset search over ECS fields, histogram, top values, context lines, URL/base64/hex decoding.
+- **Resolve** each request to code: the active Apache or nginx config gives the vhost and DocumentRoot, then the request is matched to a file (`exact`), a framework route (`route`: CodeIgniter 3 + HMVC, Laravel, WordPress), the front controller (`guess`), or flagged as `missing` (2xx for a file no acquisition has).
+- **Source view** with Monaco, linked both ways: request to line, file to every request that hit it.
+- **MCP** (`POST /mcp`): read-only tools for agents; every result is wrapped as untrusted evidence.
+- **Export** the current query as an Elasticsearch `_bulk` NDJSON body.
+
+## Evidence rules
+
+- Evidence is read-only: nothing under an imported folder is written, moved or deleted.
+- User input never runs as SQL: queries go through the KQL compiler, which emits parameterized SQL.
+- File content is served only from paths inside the allowed import roots.
+- There is no auth in v1. Run it on a network you trust.
+
+## Run with Docker
+
+```sh
+EVIDENCE_DIR=/path/to/case docker compose up --build
+```
+
+Web on `:3000`, API on `:4000`. The evidence dir is mounted read-only at `/evidence`; import it by entering `/evidence/...` as the path. Data lives in `./data` (`IR_DATA_HOST` to change).
+
+## Run locally
+
+Requires Node 22 and pnpm.
+
+```sh
+pnpm install
+pnpm dev                     # web :3000 + api :4000
+pnpm test                    # Vitest
+pnpm lint                    # tsc --noEmit per package
+node fixtures/gen-sample.mjs # regenerate the synthetic sample incident
+```
+
+Env: `PORT` (web), `API_PORT` (api), `API_URL` (web to api), `IR_DATA_DIR` (default `./data`), `IR_IMPORT_ROOTS` (comma-separated absolute dirs allowed for import; default `fixtures/`), `IR_UPLOAD_MAX_GB` (default 50).
+
+## Acquiring a server
+
+`scripts/acquire/ir-acquire.sh` (also served at `GET /api/acquisition/script`) collects `/var/log`, the web server config, the web root, volatile state, `/tmp` and system files into a `<HOST>_<TS>.tar.gz` with a `.sha256`. Upload it from the incident page, or copy it to an import root and import the extracted folder.
+
+## Connect an MCP client
+
+Point it at `http://<api host>:4000/mcp` (Streamable HTTP).
+
+## Layout
+
+```
+apps/web         Next.js App Router UI
+apps/api         Node 22 + Fastify, the only process that opens DuckDB
+packages/shared  TS types and pure decode helpers
+fixtures/        synthetic sample incident (no real evidence)
+scripts/acquire  acquisition script
+```
+
+## License
+
+[MIT](LICENSE)
