@@ -24,21 +24,26 @@ export function parseLocal(text: string, tz: string): string | undefined {
 
 const esc = (v: string) => v.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 
+const termOf = (field: string, value: string, negate: boolean) => `${negate ? "NOT " : ""}${field}:"${esc(value)}"`;
+
 /** AND a `field:"value"` (or NOT field:"value") term onto an existing query */
 export function addTerm(q: string, field: string, value: string, negate: boolean): string {
-  const term = `${negate ? "NOT " : ""}${field}:"${esc(value)}"`;
+  const term = termOf(field, value, negate);
   if (!q.trim()) return term;
   return `${/\bor\b/i.test(q) ? `(${q})` : q} AND ${term}`;
 }
 
-/** field:"value" as an AND term of q: added when absent, removed when present (as one AND part, so the rest of q is kept as typed) */
-export function hasTerm(q: string, field: string, value: string) {
-  return q.split(" AND ").includes(`${field}:"${esc(value)}"`);
+/** [NOT] field:"value" as an AND term of q: added when absent, removed when present (as one AND part, so the rest of q is kept as typed) */
+export function hasTerm(q: string, field: string, value: string, negate = false) {
+  return q.split(" AND ").includes(termOf(field, value, negate));
 }
-export function toggleTerm(q: string, field: string, value: string): string {
-  const term = `${field}:"${esc(value)}"`;
+export function toggleTerm(q: string, field: string, value: string, negate = false): string {
+  const term = termOf(field, value, negate);
   const parts = q.split(" AND ");
-  return parts.includes(term) ? parts.filter((p) => p !== term).join(" AND ") : addTerm(q, field, value, false);
+  if (parts.includes(term)) return parts.filter((p) => p !== term).join(" AND ");
+  // filter for and filter out of the same value would match nothing: the new one replaces the other
+  const other = termOf(field, value, !negate);
+  return addTerm(parts.filter((p) => p !== other).join(" AND "), field, value, negate);
 }
 
 /** fixed widths for narrow columns; others share the rest */

@@ -21,12 +21,15 @@ function KV({ k, v, tz, act }: { k: string; v: string | number; tz: string; act?
   // @timestamp is always the first column, and an exact instant is no useful filter
   const col = act && k !== "@timestamp" && act.cols.includes(k);
   const filt = act && k !== "@timestamp" && hasTerm(act.q, k, s);
+  const excl = act && k !== "@timestamp" && hasTerm(act.q, k, s, true);
   return (
     <div className="kvrow">
       <span className="acts">
         {act && k !== "@timestamp" && <>
           <button type="button" className="btn sm icon ghost" aria-pressed={filt} title={filt ? "Remove this filter" : `Filter for ${k}: this value`}
             aria-label={`${filt ? "Remove filter" : "Filter for"} ${k}`} onClick={() => act.setQ(toggleTerm(act.q, k, s))}><Icon name="filter" size={12} /></button>
+          <button type="button" className="btn sm icon ghost" aria-pressed={excl} title={excl ? "Remove this exclusion" : `Filter out ${k}: this value`}
+            aria-label={`${excl ? "Remove exclusion" : "Filter out"} ${k}`} onClick={() => act.setQ(toggleTerm(act.q, k, s, true))}><Icon name="minus" size={12} /></button>
           <button type="button" className="btn sm icon ghost" aria-pressed={col} title={col ? "Remove column" : "Show as column"}
             aria-label={`${col ? "Remove" : "Add"} column ${k}`} onClick={() => act.toggleCol(k)}><Icon name="columns" size={12} /></button>
         </>}

@@ -9,7 +9,7 @@ import CodeLink from "./CodeLink";
 import EventDetail from "./Detail";
 import Histogram from "./Histogram";
 import { defaultCols, indexSuggestions, matchIndex } from "@ir/shared";
-import { COL_WIDTH, TZS, addTerm, fmtTime, isInternal, parseLocal, statusClass, tzName } from "./util";
+import { COL_WIDTH, TZS, addTerm, fmtTime, hasTerm, isInternal, parseLocal, statusClass, toggleTerm, tzName } from "./util";
 
 const DAY = 86_400_000;
 const PRESETS = [["24h", "Last 24h", 1], ["7d", "Last 7d", 7], ["30d", "Last 30d", 30]] as const;
@@ -58,6 +58,18 @@ function Discover() {
   const [total, setTotal] = useState<number | null>(null);
   const [next, setNext] = useState<string | null>(null);
   const [hist, setHist] = useState<HistogramResult | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; field: string; value: string } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    menuRef.current?.querySelector("button")?.focus();
+    const close = (e: Event) => { if (!(e.target instanceof Node && menuRef.current?.contains(e.target))) setMenu(null); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setMenu(null); };
+    const evs = ["pointerdown", "scroll", "resize"] as const;
+    for (const ev of evs) window.addEventListener(ev, close, true);
+    window.addEventListener("keydown", esc);
+    return () => { for (const ev of evs) window.removeEventListener(ev, close, true); window.removeEventListener("keydown", esc); };
+  }, [menu]);
   const [err, setErr] = useState<ApiError | null>(null);
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState<string | null>(null);
@@ -268,6 +280,16 @@ function Discover() {
     );
   };
 
+  // right-click on a cell: filter for / out its value. Selected text keeps the browser menu (copy).
+  const cellMenu = (e: React.MouseEvent, r: EventRow) => {
+    const td = (e.target as HTMLElement).closest("td");
+    const field = td && td.cellIndex > 0 ? cols[td.cellIndex - 1] : undefined;
+    const v = field ? r[field] : null;
+    if (!field || v === null || v === undefined || v === "" || window.getSelection()?.toString()) return;
+    e.preventDefault();
+    setMenu({ x: e.clientX, y: e.clientY, field, value: String(v) });
+  };
+
   // every value is from a log and hostile: React text nodes only
   const cell = (name: string, r: EventRow) => {
     const v = r[name];
@@ -388,7 +410,7 @@ function Discover() {
                 return (
                   <Fragment key={rid}>
                     <tr className="ev" tabIndex={0} aria-expanded={open === rid} ref={(el) => { if (el) rowRefs.current.set(rid, el); else rowRefs.current.delete(rid); }}
-                      onClick={() => setOpen(open === rid ? null : rid)}
+                      onClick={() => setOpen(open === rid ? null : rid)} onContextMenu={(e) => cellMenu(e, r)}
                       onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) setOpen(open === rid ? null : rid); }}>
                       <td className="ts">{fmtTime(r["@timestamp"], tz)}</td>
                       {cols.map((c) => cell(c, r))}
@@ -409,6 +431,20 @@ function Discover() {
             </div>
           )}
           {next && <p style={{ textAlign: "center" }}><button className="btn" onClick={loadMore}>Load more</button></p>}
+          {menu && (
+            <div ref={menuRef} className="ctxmenu" role="menu" aria-label={`${menu.field} value`}
+              style={{ left: Math.min(menu.x, window.innerWidth - 260), top: Math.min(menu.y, window.innerHeight - 100) }}>
+              <div className="h" title={`${menu.field}: ${menu.value}`}>{menu.field}: {menu.value}</div>
+              {[false, true].map((neg) => {
+                const on = hasTerm(q, menu.field, menu.value, neg);
+                return (
+                  <button key={String(neg)} type="button" role="menuitem" className="btn sm ghost" onClick={() => { setParams({ q: toggleTerm(q, menu.field, menu.value, neg) }); setMenu(null); }}>
+                    <Icon name={neg ? "minus" : "filter"} size={12} />{neg ? (on ? "Remove exclusion" : "Filter out value") : (on ? "Remove filter" : "Filter for value")}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </section>
       </div>
     </main>
