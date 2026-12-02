@@ -49,10 +49,12 @@ function lex(src: string): Tok[] {
   const out: Tok[] = [];
   let i = 0;
   let valueMode = false; // right after ':' or a comparison, a word may contain ':' '<' '>'
+  let group = 0; // paren depth inside a field group `field:( ... )`: every word there is a value (so ::1 or http://x stay one word)
   while (i < src.length) {
     const c = src[i];
     if (/\s/.test(c)) { i++; continue; }
-    if (c === "(" || c === ")") { out.push({ k: c, v: c, pos: i++ }); valueMode = false; continue; }
+    if (c === "(") { if (group || out[out.length - 1]?.k === ":") group++; out.push({ k: c, v: c, pos: i++ }); valueMode = false; continue; }
+    if (c === ")") { if (group) group--; out.push({ k: c, v: c, pos: i++ }); valueMode = false; continue; }
     if (c === '"') {
       const start = i++;
       let s = "";
@@ -65,13 +67,13 @@ function lex(src: string): Tok[] {
       valueMode = false;
       continue;
     }
-    if (!valueMode) {
+    if (!valueMode && !group) {
       if (c === ":") { out.push({ k: ":", v: ":", pos: i++ }); valueMode = true; continue; }
       const op = /^(>=|<=|>|<)/.exec(src.slice(i, i + 2));
       if (op) { out.push({ k: "op", v: op[1], pos: i }); i += op[1].length; valueMode = true; continue; }
     }
     let j = i;
-    while (j < src.length && !/[\s()"]/.test(src[j]) && (valueMode || !/[:<>]/.test(src[j]))) j++;
+    while (j < src.length && !/[\s()"]/.test(src[j]) && (valueMode || group || !/[:<>]/.test(src[j]))) j++;
     out.push({ k: "word", v: src.slice(i, j), pos: i });
     i = j;
     valueMode = false;
@@ -88,6 +90,8 @@ type Node =
 function parse(toks: Tok[]): Node | null {
   let i = 0;
   let depth = 0;
+  // inside `field:( ... )`: values combined with and/or/not and parens, each one a field:value term
+  let group: { field: Tok; op: Tok } | null = null;
   const peek = () => toks[i];
   const isKw = (t: Tok | undefined, kw: string) => t?.k === "word" && t.v.toLowerCase() === kw && toks[i + 1]?.k !== ":" && toks[i + 1]?.k !== "op";
 
@@ -121,12 +125,22 @@ function parse(toks: Tok[]): Node | null {
       depth--;
       return e;
     }
+    if (group && (t.k === "str" || t.k === "word")) {
+      if (t.k === "word" && ["and", "or", "not"].includes(t.v.toLowerCase())) throw new KqlError(`unexpected ${t.v.toUpperCase()}`, t.pos);
+      return { t: "field", field: group.field, op: group.op, value: t };
+    }
     if (t.k === "str") return { t: "bare", value: t };
     if (t.k === "word") {
       const op = peek();
       if (["and", "or", "not"].includes(t.v.toLowerCase()) && op?.k !== ":" && op?.k !== "op") throw new KqlError(`unexpected ${t.v.toUpperCase()}`, t.pos);
       if (op && (op.k === ":" || op.k === "op")) {
         i++;
+        if (op.k === ":" && peek()?.k === "(") {
+          group = { field: t, op };
+          const e = primary();
+          group = null;
+          return e;
+        }
         const value = toks[i++];
         if (!value || (value.k !== "word" && value.k !== "str")) throw new KqlError(`expected a value after "${op.v}"`, value?.pos ?? op.pos + 1);
         return { t: "field", field: t, op, value };

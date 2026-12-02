@@ -49,7 +49,7 @@ export const wrapEvidence = (tool: string, data: unknown) =>
 const S = (description: string, type = "string", extra: Record<string, unknown> = {}) => ({ type, description, ...extra });
 const INC = S("incident id (from list_incidents)");
 const HOST = S("host id or hostname (from list_hosts)");
-const KQL = S('KQL subset, e.g. status >= 400 AND url:*union*, ip:"203.0.113.5", event.dataset:system.auth AND event.outcome:failure');
+const KQL = S('KQL subset, e.g. status >= 400 AND url:*union*, ip:"203.0.113.5", ip:(203.0.113.5 OR 198.51.100.*), event.dataset:system.auth AND event.outcome:failure');
 const INDEX = S("dataset pattern(s) like in Kibana, comma-separated, * wildcard: apache.access*, apache.error*, system.auth*, system.*, auditd.log*; default all");
 const FROM = S("ISO date-time, inclusive");
 const TO = S("ISO date-time, inclusive");

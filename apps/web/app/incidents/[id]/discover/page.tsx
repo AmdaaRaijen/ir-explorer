@@ -13,7 +13,7 @@ import { COL_WIDTH, TZS, addTerm, fmtTime, hasTerm, isInternal, parseLocal, stat
 
 const DAY = 86_400_000;
 const PRESETS = [["24h", "Last 24h", 1], ["7d", "Last 7d", 7], ["30d", "Last 30d", 30]] as const;
-const HINT = "status >= 400 AND ip:203.0.113.* AND NOT method:get";
+const HINT = "status >= 400 AND ip:(203.0.113.5 OR 198.51.100.*) AND NOT method:get";
 type Field = FieldsResult["fields"][number];
 
 function Discover() {

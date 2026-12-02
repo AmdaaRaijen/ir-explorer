@@ -87,6 +87,30 @@ describe("kql precedence", () => {
     expect(c("NOT status:200").where).toBe(`(NOT COALESCE("http.response.status_code" = CAST(? AS BIGINT), false))`));
 });
 
+describe("kql field groups field:( ... )", () => {
+  const ip = `COALESCE(lower("source.ip") = lower(?), false)`;
+  it("OR / AND / NOT / nested parens inside apply to the field", () => {
+    expect(c("source.ip: (10.10.10.1 OR 10.10.10.2 OR 10.10.10.3)")).toEqual({ where: `((${ip} OR ${ip}) OR ${ip})`, params: ["10.10.10.1", "10.10.10.2", "10.10.10.3"] });
+    expect(c("ip:(a or b)").where).toBe(c("ip:a OR ip:b").where);
+    expect(c("ip:(a and not b)").where).toBe(c("ip:a AND NOT ip:b").where);
+    expect(c(`ip:(a OR (b AND "c d"))`)).toEqual(c(`ip:a OR (ip:b AND ip:"c d")`));
+    expect(c("status:(200 OR 404) AND method:get").where).toBe(c("(status:200 OR status:404) AND method:get").where);
+    expect(c("NOT ip:(a OR b)").where).toBe(c("NOT (ip:a OR ip:b)").where);
+  });
+  it("wildcards, :* and values containing ':' stay values", () => {
+    expect(c("ip:(10.* OR ::1)").params).toEqual(["10.%", "::1"]);
+    expect(c("url:(http://x/a OR *)")).toEqual({ where: `(COALESCE(lower("url.decoded") = lower(?), false) OR ("url.decoded" IS NOT NULL))`, params: ["http://x/a"] });
+  });
+  it("errors: empty group, missing ), keyword as value, bad value for the field, comparison with a group", () => {
+    expect(err("ip:()").position).toBe(4);
+    expect(err("ip:(a OR b").message).toContain(")");
+    expect(err("ip:(a OR)").position).toBe(8);
+    expect(err("status:(200 OR abc)").position).toBe(15);
+    expect(err("nope:(a OR b)").position).toBe(0);
+    err("status >= (1 OR 2)");
+  });
+});
+
 describe("kql errors carry positions", () => {
   it("unknown field", () => {
     const e = err("status:200 AND nope:1");
