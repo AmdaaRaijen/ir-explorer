@@ -128,6 +128,7 @@ describe("generic /var/log parser", () => {
       "Mar 1, 2026 7:00:07 PM org.apache.catalina.startup.Catalina start",
       "Sun Mar  1 07:00:08 2026 falcon: started",
       "[1767225600] Start       : Begin search",
+      "1772323209.123.0 [01/Mar/2026 07:00:09] root abc 192.0.2.5 global miniserv.pl \"login\" \"-\" \"-\"",
     ].join("\n"), "/var/log/misc.log");
     expect(ev[0]).toMatchObject({ ts: "2026-01-01T00:00:00.123000", ds: "other.misc", level: "info" });
     expect(ev[1]).toMatchObject({ ts: "2026-01-01T00:00:01.000000", level: "error" });
@@ -141,6 +142,7 @@ describe("generic /var/log parser", () => {
     expect(ev[9]).toMatchObject({ ts: "2026-03-01T12:00:07.000000", ds: "other.misc" }); // 7 PM local
     expect(ev[10]).toMatchObject({ ts: "2026-03-01T00:00:08.000000" });
     expect(ev[11]).toMatchObject({ ts: "2026-01-01T00:00:00.000000" }); // epoch = UTC
+    expect(ev[12]).toMatchObject({ ts: "2026-03-01T00:00:09.000000", ds: "other.misc" }); // webmin.log, host local
   });
 
   it("dataset per file family", () => {

@@ -1,8 +1,9 @@
 import type { DuckDBConnection } from "@duckdb/node-api";
 import { stageLines, type LogRef } from "./access.js";
 
-const LOG_PATH = /^\/(?:var\/log\/(?:httpd|nginx|apache2|php-fpm)|etc\/httpd\/logs)\/(?:.*\/)?[^/]*error[^/]*$|^\/var\/log\/[^/]*php[^/]*error[^/]*$/;
-export const isErrorLogPath = (p: string) => LOG_PATH.test(p) && !/\.(tar|sha256|bz2|xz|zip|zst)$/.test(p);
+const LOG_PATH = /^\/(?:var\/log\/(?:httpd|nginx|apache2|php-fpm|virtualmin)|etc\/httpd\/logs)\/(?:.*\/)?[^/]*error[^/]*$|^\/var\/log\/[^/]*php[^/]*error[^/]*$/;
+// .swp/.swo: vim swap files (binary) go to the generic parser, which skips binaries
+export const isErrorLogPath = (p: string) => LOG_PATH.test(p) && !/\.(tar|sha256|bz2|xz|zip|zst|sw[a-p])$/.test(p);
 
 // RE2, no lookarounds. Every line is tried against all three: PHP-FPM and mod_php messages end up in either file.
 // Apache 2.2/2.4: [Wed Oct 11 14:32:52.123456 2023] [core:error] [pid 12:tid 34] [client 192.0.2.1:5678] AH00126: msg

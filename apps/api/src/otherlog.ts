@@ -51,8 +51,8 @@ const EPOCH = String.raw`^\[(\d{10})(?:\.(\d{1,6}))?\](.*)$`;
 const BSD = String.raw`^\[?(\w{3}) +(\d{1,2}) (\d{2}:\d{2}:\d{2})(?:[.,](\d{1,9}))?\]?(.*)$`;
 // ntpd: "14 Jul 10:00:00", " 4 Jul 10:00:00"
 const DM = String.raw`^ ?(\d{1,2}) (\w{3}) (\d{2}:\d{2}:\d{2})(.*)$`;
-// access-log style anywhere in the line: [14/Jul/2019:10:00:00 +0700] (ssl_request_log, tomcat access logs)
-const CLF = String.raw`\[(\d{2})/(\w{3})/(\d{4}):(\d{2}:\d{2}:\d{2}) ([+-]\d{4})\]`;
+// access-log style anywhere in the line: [14/Jul/2019:10:00:00 +0700] (ssl_request_log, tomcat access logs), webmin.log [14/Jul/2019 10:00:00] (local)
+const CLF = String.raw`\[(\d{2})/(\w{3})/(\d{4})[: ](\d{2}:\d{2}:\d{2})(?: ([+-]\d{4}))?\]`;
 const PROG = String.raw`^ ?(?:\S+ )?([A-Za-z][\w./-]*)\[(\d+)\]: `;
 // a level word near the start of what follows the time: INFO, [error], [ warning], <warn>, ...
 const LEVEL = String.raw`(?:^|[\s\[(<|])(emerg|alert|critical|crit|fatal|severe|error|err|warning|warn|notice|info|debug|trace)(?:[\s\]):>|]|$)`;

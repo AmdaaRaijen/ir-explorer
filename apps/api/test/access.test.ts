@@ -194,6 +194,8 @@ describe("rotation dedupe", () => {
     expect(isAccessLogPath("/var/log/apache2/other_vhosts_access.log.2.gz")).toBe(true);
     expect(isAccessLogPath("/var/log/tomcat/localhost_access_log.2026-01-01.txt")).toBe(true);
     expect(isAccessLogPath("/var/log/tomcat9/localhost_access_log.2026-01-01.txt")).toBe(true);
+    expect(isAccessLogPath("/var/log/virtualmin/example.test_access_log-20260101.gz")).toBe(true);
+    expect(isAccessLogPath("/var/log/virtualmin/.example.test_access_log.swp")).toBe(false);
     expect(isAccessLogPath("/var/log/tomcat/catalina.2026-01-01.log")).toBe(false);
     expect(isAccessLogPath("/var/log/httpd/error_log")).toBe(false);
     expect(isAccessLogPath("/var/log/messages")).toBe(false);

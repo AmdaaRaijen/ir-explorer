@@ -60,8 +60,8 @@ describe("error log parser", () => {
   });
 
   it("isErrorLogPath: httpd/nginx/php-fpm error logs and rotations, not access logs or archives", () => {
-    for (const p of ["/var/log/httpd/error_log", "/var/log/httpd/ssl_error_log-20251231.gz", "/etc/httpd/logs/shop_error.log", "/var/log/nginx/error.log", "/var/log/php-fpm/www-error.log", "/var/log/php_errors.log"])
+    for (const p of ["/var/log/httpd/error_log", "/var/log/httpd/ssl_error_log-20251231.gz", "/etc/httpd/logs/shop_error.log", "/var/log/nginx/error.log", "/var/log/php-fpm/www-error.log", "/var/log/php_errors.log", "/var/log/virtualmin/example.test_error_log-20260101.gz"])
       expect(isErrorLogPath(p), p).toBe(true);
-    for (const p of ["/var/log/httpd/access_log", "/var/log/httpd/error_log.tar", "/var/log/messages", "/var/www/html/error.php"]) expect(isErrorLogPath(p), p).toBe(false);
+    for (const p of ["/var/log/httpd/access_log", "/var/log/httpd/error_log.tar", "/var/log/virtualmin/.example.test_error_log.swo", "/var/log/messages", "/var/www/html/error.php"]) expect(isErrorLogPath(p), p).toBe(false);
   });
 });

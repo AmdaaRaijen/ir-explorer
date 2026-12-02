@@ -4,9 +4,10 @@ import { createReadStream } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { createGunzip } from "node:zlib";
 
-// httpd (RHEL), apache2 (Debian), nginx, tomcat/tomcat9 (AccessLogValve: localhost_access_log.2026-01-01.txt, common format)
-const LOG_PATH = /^\/(?:var\/log\/(?:httpd|apache2|nginx|tomcat\d*)|etc\/httpd\/logs)\/(?:.*\/)?[^/]*access[^/]*log[^/]*$/;
-export const isAccessLogPath = (p: string) => LOG_PATH.test(p) && !/\.(tar|sha256|bz2|xz|zip|zst)$/.test(p);
+// httpd (RHEL), apache2 (Debian), nginx, tomcat/tomcat9 (AccessLogValve: localhost_access_log.2026-01-01.txt, common format), virtualmin (<domain>_access_log)
+const LOG_PATH = /^\/(?:var\/log\/(?:httpd|apache2|nginx|tomcat\d*|virtualmin)|etc\/httpd\/logs)\/(?:.*\/)?[^/]*access[^/]*log[^/]*$/;
+// .swp/.swo: vim swap files of a log someone opened
+export const isAccessLogPath = (p: string) => LOG_PATH.test(p) && !/\.(tar|sha256|bz2|xz|zip|zst|sw[a-p])$/.test(p);
 
 /** plain + .gz of the same rotation: keep the plain one, report the skipped .gz paths */
 export function dedupeRotations(paths: string[]) {
