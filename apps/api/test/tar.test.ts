@@ -21,6 +21,20 @@ describe("tar reader", () => {
     expect(statSync(out("b.txt")).mode & 0o222).toBe(0);
   });
 
+  it("restores mtimes from the header (pax mtime first) on files, hardlink copies and directories", async () => {
+    const t1 = Date.UTC(2025, 3, 25, 6, 39, 32) / 1000, t2 = Date.UTC(2024, 0, 2) / 1000;
+    const pax = (body: string) => entry({ name: "PaxHeader/x", type: "x", data: `${body.length + 3} ${body}` }); // short records only
+    await run(tar(
+      entry({ name: "app/", type: "5", mtime: t2 }), entry({ name: "app/a.php", data: "<?php", mtime: t1 }),
+      entry({ name: "app/b.php", type: "1", linkname: "app/a.php", mtime: t1 }),
+      pax("mtime=1700000000.5\n"), entry({ name: "app/c.php", data: "x", mtime: t2 }),
+    ));
+    expect(statSync(out("app/a.php")).mtimeMs).toBe(t1 * 1000);
+    expect(statSync(out("app/b.php")).mtimeMs).toBe(t1 * 1000);
+    expect(statSync(out("app/c.php")).mtimeMs).toBe(1700000000500);
+    expect(statSync(out("app")).mtimeMs).toBe(t2 * 1000); // not bumped by the files written into it
+  });
+
   it("accepts a gzip-compressed stream and chunk boundaries anywhere", async () => {
     const raw = tar(entry({ name: "d/f.txt", data: "chunky" }));
     const gz = gzipSync(raw);

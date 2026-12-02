@@ -9,3 +9,5 @@ next-env.d.ts
 *.tsbuildinfo
 .next-*/
 apps/web/public/monaco/
+# local dev helpers (benchmarks), never committed
+scripts/bench-*.mts

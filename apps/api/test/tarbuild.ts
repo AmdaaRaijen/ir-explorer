@@ -1,7 +1,7 @@
 /** tiny tar writer for tests (ustar, GNU long names, pax paths) */
 const pad = (b: Buffer) => Buffer.concat([b, Buffer.alloc((512 - (b.length % 512)) % 512)]);
 
-export interface Ent { name: string; data?: string | Buffer; type?: string; linkname?: string; prefix?: string; mode?: number; sizeOverride?: number }
+export interface Ent { name: string; data?: string | Buffer; type?: string; linkname?: string; prefix?: string; mode?: number; sizeOverride?: number; mtime?: number }
 
 export function header(e: Ent): Buffer {
   const data = Buffer.from(e.data ?? "");
@@ -11,7 +11,7 @@ export function header(e: Ent): Buffer {
   h.write("0000000\0", 108);
   h.write("0000000\0", 116);
   h.write((e.sizeOverride ?? data.length).toString(8).padStart(11, "0") + "\0", 124);
-  h.write("00000000000\0", 136);
+  h.write((e.mtime ?? Math.floor(Date.now() / 1000)).toString(8).padStart(11, "0") + "\0", 136);
   h.write("        ", 148);
   h.write(e.type ?? "0", 156);
   if (e.linkname) h.write(e.linkname, 157, 100, "utf8");

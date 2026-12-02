@@ -1,5 +1,5 @@
 import { createWriteStream } from "node:fs";
-import { chmod, copyFile, mkdir } from "node:fs/promises";
+import { chmod, copyFile, mkdir, utimes } from "node:fs/promises";
 import path from "node:path";
 import { once } from "node:events";
 
@@ -54,7 +54,8 @@ function parsePax(data: Buffer): Record<string, string> {
  * absolute paths, `..`, symlinks (never created), devices and fifos. A hardlink to a file already extracted from the same archive is
  * extracted as a copy of it (GNU tar stores the second name of an inode that way); other hardlinks are skipped.
  * `maxBytes` bounds the extracted data (bomb guard).
- * shortcut: sparse files ('S') and multi-volume archives are not supported; modes are kept but owners are not.
+ * mtimes are restored from the header (pax mtime first): without a listing, the extracted file's mtime is the only one files.mtime gets.
+ * shortcut: sparse files ('S') and multi-volume archives are not supported; modes and mtimes are kept but owners and atimes are not.
  */
 export async function extractTar(src: AsyncIterable<Buffer>, dest: string, opts: { maxBytes: number }): Promise<TarStats> {
   const it = src[Symbol.asyncIterator]();
@@ -75,7 +76,7 @@ export async function extractTar(src: AsyncIterable<Buffer>, dest: string, opts:
   const stats: TarStats = { files: 0, dirs: 0, bytes: 0, skipped: { unsafe: 0, symlinks: 0, hardlinks: 0, special: 0 }, unsafeExamples: [] };
   const root = path.resolve(dest);
   await mkdir(root, { recursive: true });
-  const dirModes: [string, number][] = [];
+  const dirModes: [string, number, number][] = [];
   let longName: string | null = null;
   let longLink: string | null = null;
   let pax: Record<string, string> = {};
@@ -111,6 +112,7 @@ export async function extractTar(src: AsyncIterable<Buffer>, dest: string, opts:
       continue;
     }
     const link = pax.linkpath ?? longLink ?? cstr(h.subarray(157, 257));
+    const mtime = pax.mtime && Number.isFinite(Number(pax.mtime)) ? Number(pax.mtime) : octal(h.subarray(136, 148)); // epoch seconds
     longName = null;
     longLink = null;
     pax = {};
@@ -125,6 +127,7 @@ export async function extractTar(src: AsyncIterable<Buffer>, dest: string, opts:
       if (stats.bytes + from.size > opts.maxBytes) throw new Error(`extracted size exceeds the limit of ${opts.maxBytes} bytes`);
       await mkdir(path.dirname(target), { recursive: true });
       await copyFile(from.abs, target);
+      await utimes(target, mtime, mtime);
       extracted.set(rel, { abs: target, size: from.size });
       stats.files++;
       stats.bytes += from.size;
@@ -145,7 +148,7 @@ export async function extractTar(src: AsyncIterable<Buffer>, dest: string, opts:
     const mode = octal(h.subarray(100, 108)) & 0o777;
     if (isDir) {
       await mkdir(target, { recursive: true });
-      dirModes.push([target, mode]);
+      dirModes.push([target, mode, mtime]);
       stats.dirs++;
       continue;
     }
@@ -162,11 +165,16 @@ export async function extractTar(src: AsyncIterable<Buffer>, dest: string, opts:
     ws.end();
     await once(ws, "finish");
     await skip(padded - size);
+    await utimes(target, mtime, mtime); // before chmod: Windows refuses to touch a read-only file
     await chmod(target, (mode || 0o644) & 0o555); // extracted evidence is read-only
     extracted.set(rel, { abs: target, size });
     stats.files++;
     stats.bytes += size;
   }
-  for (const [d, m] of dirModes.reverse()) await chmod(d, (m || 0o755) & 0o555).catch(() => {}); // read-only, children first
+  // children first; a dir's mtime is set after its children are written, which would otherwise bump it
+  for (const [d, m, t] of dirModes.reverse()) {
+    await utimes(d, t, t).catch(() => {});
+    await chmod(d, (m || 0o755) & 0o555).catch(() => {}); // read-only
+  }
   return stats;
 }
