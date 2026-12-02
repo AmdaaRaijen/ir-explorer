@@ -1,5 +1,6 @@
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { realpath, stat } from "node:fs/promises";
@@ -7,8 +8,8 @@ import path from "node:path";
 import { catalogDb, closeDbs, incidentDb, rows } from "./db.js";
 import { registerDiscover } from "./discover.js";
 import { registerMcp } from "./mcp.js";
-import { inImportRoots } from "./roots.js";
-import { enqueueImport, enqueueResolve, previewArtifacts } from "./import.js";
+import { configuredRoots, inImportRoots } from "./roots.js";
+import { enqueueImport, enqueueResolve, parseArtifactName, previewArtifacts } from "./import.js";
 import { registerSource } from "./source.js";
 import { registerUploads } from "./uploads.js";
 
@@ -81,7 +82,10 @@ export function buildApp() {
     };
   });
 
-  type ImportReq = { Params: { id: string }; Body: { path?: string; exclude?: string[] } };
+  // where Server path imports may come from, so the web can tell people how to set it up (no auth in v1: these are not secret)
+  app.get("/api/import-roots", async () => ({ roots: configuredRoots(), docker: existsSync("/.dockerenv") }));
+
+  type ImportReq = { Params: { id: string }; Body: { path?: string; exclude?: string[]; as?: string } };
   /** shared checks for preview and import; sends the error itself and returns null when rejected */
   async function checkImport(req: FastifyRequest<ImportReq>, reply: FastifyReply) {
     const cat = await catalogDb();
@@ -92,10 +96,13 @@ export function buildApp() {
     // plain folder names only: no separators, no "." / ".."
     if (!Array.isArray(exclude) || exclude.some((n) => typeof n !== "string" || !n || n === "." || n === ".." || /[\\/]/.test(n)))
       return void reply.code(400).send({ error: "exclude must be plain folder names" });
+    const as = req.body.as;
+    if (as !== undefined && (typeof as !== "string" || as.length > 120 || !/^[\w.-]+$/.test(as) || as.includes("..") || !parseArtifactName(as)))
+      return void reply.code(400).send({ error: "as must be an artifact name: <HOST>_<kind> or <HOST>_<YYYYMMDDTHHMMSSZ>_<kind>, HOST without _" });
     const real = await realpath(p).catch(() => null);
     if (!real || !(await lstatDir(real))) return void reply.code(400).send({ error: "path does not exist or is not a directory" });
     if (!(await inImportRoots(real))) return void reply.code(400).send({ error: "path is outside IR_IMPORT_ROOTS" });
-    return { cat, real, exclude };
+    return { cat, real, exclude, as };
   }
 
   app.post<ImportReq>("/api/incidents/:id/import/preview", async (req, reply) => {
@@ -108,7 +115,7 @@ export function buildApp() {
     if (!ok) return;
     const jobId = randomUUID();
     await rows(ok.cat, `INSERT INTO jobs(id, incident_id, kind, status) VALUES ($1, $2, 'import', 'queued')`, [jobId, req.params.id]);
-    void enqueueImport(req.params.id, jobId, ok.real, ok.exclude);
+    void enqueueImport(req.params.id, jobId, ok.real, ok.exclude, ok.as);
     return reply.code(202).send({ id: jobId });
   });
 

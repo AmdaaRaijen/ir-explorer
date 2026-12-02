@@ -35,11 +35,14 @@ const INCIDENT = [
     "ir.vhost_id" VARCHAR, "ir.code.file_id" VARCHAR, "ir.code.line" INTEGER, "ir.code.symbol" VARCHAR, "ir.code.method" VARCHAR,
     "log.level" VARCHAR, "process.pid" INTEGER, "log.origin.file.name" VARCHAR, "log.origin.file.line" INTEGER,
     "host.hostname" VARCHAR, "process.name" VARCHAR, "event.action" VARCHAR, "event.outcome" VARCHAR,
-    "package.name" VARCHAR, "package.version" VARCHAR, "package.architecture" VARCHAR)`,
+    "package.name" VARCHAR, "package.version" VARCHAR, "package.architecture" VARCHAR,
+    "source.port" INTEGER, "destination.ip" VARCHAR, "destination.port" INTEGER, "network.transport" VARCHAR, "network.direction" VARCHAR, "network.bytes" BIGINT, "network.packets" BIGINT, "rule.name" VARCHAR, "cloud.project.id" VARCHAR, "cloud.instance.id" VARCHAR, "cloud.instance.name" VARCHAR, "service.name" VARCHAR, "error.message" VARCHAR, "gcp.audit.resource_name" VARCHAR, "gcp.bigquery.query" VARCHAR, "gcp.bigquery.referenced_tables" VARCHAR, "gcp.bigquery.destination_table" VARCHAR, "gcp.bigquery.output_rows" BIGINT, "gcp.bigquery.processed_bytes" BIGINT)`,
   // incident DBs created before the error / system log parsers; inserts name their columns, so the order does not matter
   ...[`"log.level" VARCHAR`, `"process.pid" INTEGER`, `"log.origin.file.name" VARCHAR`, `"log.origin.file.line" INTEGER`,
     `"host.hostname" VARCHAR`, `"process.name" VARCHAR`, `"event.action" VARCHAR`, `"event.outcome" VARCHAR`,
-    `"package.name" VARCHAR`, `"package.version" VARCHAR`, `"package.architecture" VARCHAR`].map((c) => `ALTER TABLE events ADD COLUMN IF NOT EXISTS ${c}`),
+    `"package.name" VARCHAR`, `"package.version" VARCHAR`, `"package.architecture" VARCHAR`,
+    // cloud log exports (gcp.ts)
+    `"source.port" INTEGER`, `"destination.ip" VARCHAR`, `"destination.port" INTEGER`, `"network.transport" VARCHAR`, `"network.direction" VARCHAR`, `"network.bytes" BIGINT`, `"network.packets" BIGINT`, `"rule.name" VARCHAR`, `"cloud.project.id" VARCHAR`, `"cloud.instance.id" VARCHAR`, `"cloud.instance.name" VARCHAR`, `"service.name" VARCHAR`, `"error.message" VARCHAR`, `"gcp.audit.resource_name" VARCHAR`, `"gcp.bigquery.query" VARCHAR`, `"gcp.bigquery.referenced_tables" VARCHAR`, `"gcp.bigquery.destination_table" VARCHAR`, `"gcp.bigquery.output_rows" BIGINT`, `"gcp.bigquery.processed_bytes" BIGINT`].map((c) => `ALTER TABLE events ADD COLUMN IF NOT EXISTS ${c}`),
 ];
 
 const open = new Map<string, Promise<DuckDBInstance>>();

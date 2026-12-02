@@ -77,12 +77,11 @@ describe("archive upload", () => {
     await app.close();
   });
 
-  it("wrong extension is 400 (zip with an explanation), unknown incident 404, empty body 400", async () => {
+  it("wrong extension is 400, unknown incident 404, empty body 400", async () => {
     const { app, put } = await make();
-    const zip = await put("x.zip", Buffer.from("PK"));
-    expect(zip.statusCode).toBe(400);
-    expect(zip.json().error).toMatch(/zip/i);
-    expect((await put("x.txt", Buffer.from("hi"))).statusCode).toBe(400);
+    const txt = await put("x.txt", Buffer.from("hi"));
+    expect(txt.statusCode).toBe(400);
+    expect(txt.json().error).toMatch(/zip.*csv/);
     expect((await put("", Buffer.from("hi"))).statusCode).toBe(400);
     expect((await put("x.tar.gz", Buffer.alloc(0))).statusCode).toBe(400);
     const nope = await app.inject({ method: "PUT", url: "/api/incidents/none/uploads?name=a.tar", payload: Buffer.from("x"), headers: { "content-type": "application/octet-stream" } });

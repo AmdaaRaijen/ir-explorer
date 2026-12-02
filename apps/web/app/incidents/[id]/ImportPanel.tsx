@@ -6,25 +6,110 @@ import Icon from "../../components/Icon";
 import { api } from "../../lib/api";
 
 interface Preview {
-  artifacts: { name: string; host: string; kind: string; acquiredAt: string | null; files: number }[];
+  artifacts: { name: string; host: string; kind: string; acquiredAt: string | null; files: number; suspect: boolean }[];
   unmatched: string[];
+  looseFiles: string[];
+  nested: { path: string; artifacts: number }[];
 }
 
-/** preview of an importable folder: folders grouped by host with a checkbox each, then Import selected */
-function PreviewImport({ id, path, onImported }: { id: string; path: string; onImported: () => void }) {
+const ARTIFACT = <code>&lt;HOST&gt;_&lt;timestamp&gt;_&lt;kind&gt;</code>;
+const lastPart = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? "";
+/** dir + a relative path (/ separators), in the separator style of dir */
+const join = (dir: string, name: string) => {
+  const sep = dir.includes("\\") ? "\\" : "/";
+  return dir.replace(/[\\/]+$/, "") + sep + name.split("/").join(sep);
+};
+const rel = (root: string, p: string) => (p.startsWith(root) ? p.slice(root.length).replace(/^[\\/]/, "") || "." : p);
+/** a host name from an upload or folder name: WEB01_20261124T071819Z.tar.gz -> WEB01, PROJ-downloaded-logs-20260101-070000.csv -> PROJ */
+const hostGuess = (name: string) =>
+  name.replace(/\.(tar\.gz|tgz|tar|zip|csv)$/i, "").replace(/-?downloaded-logs.*$/, "").split("_")[0].replace(/[^A-Za-z0-9.-]/g, "") || "HOST";
+
+/**
+ * Shown when the folder is not laid out as <HOST>_<kind> folders: what is wrong, and the fixes that need no file changes
+ * (open the wrapper folder that holds them, open a folder, or import this folder as one acquisition under a name typed here).
+ */
+function FormatCheck({ preview, path, root, nameHint, open, importAs }: {
+  preview: Preview; path: string; root: string; nameHint: string; open: (p: string) => void; importAs: (name: string) => void;
+}) {
+  const suspect = preview.artifacts.filter((a) => a.suspect);
+  const usable = preview.artifacts.length - suspect.length;
+  const [host, setHost] = useState(hostGuess(nameHint));
+  const [kind, setKind] = useState(suspect.length === 1 ? suspect[0].name : "evidence");
+  if (usable && !suspect.length && !preview.looseFiles.length && !preview.unmatched.length) return null;
+  const name = `${host}_${kind}`;
+  const valid = /^[A-Za-z0-9.-]+$/.test(host) && /^[\w.-]+$/.test(kind) && !kind.includes("..");
+  // a wrapper folder was found: opening it is the fix, importing the wrapper as one acquisition would be wrong
+  const offerAs = !preview.nested.length && (!usable || suspect.length > 0 || preview.looseFiles.length > 0);
+  return (
+    <div className="panel" style={{ marginTop: 8, borderLeft: "3px solid var(--warn)" }}>
+      <p style={{ marginTop: 0 }}><Badge kind="warn">format</Badge> An import expects {ARTIFACT} folders at the top of this folder, as the acquisition script makes them.</p>
+      <ul className="steps">
+        {preview.nested.map((n) => (
+          <li key={n.path}>
+            The acquisition folders are inside a subfolder: <code>{n.path}</code> ({n.artifacts} found).{" "}
+            <button className="btn" onClick={() => open(join(path, n.path))}><Icon name="folder" />Use this folder</button>
+          </li>
+        ))}
+        {suspect.length > 0 && (
+          <li><span className="mono">{suspect.map((a) => a.name).join(", ")}</span> look like server folders (the contents of one acquisition), not {ARTIFACT} folders: their host would be read as <code>{suspect[0].host}</code>.</li>
+        )}
+        {!usable && !preview.nested.length && <li>No {ARTIFACT} folders here.</li>}
+        {preview.unmatched.length > 0 && (
+          <li>
+            Not recognised (no <code>_</code> in the name), open one to check it:{" "}
+            {preview.unmatched.map((u) => <button key={u} className="btn" style={{ marginRight: 4 }} onClick={() => open(join(path, u))}><Icon name="folder" />{u}</button>)}
+          </li>
+        )}
+        {preview.looseFiles.length > 0 && (
+          <li>Files directly in this folder are only imported when the folder is imported as one acquisition: <span className="mono">{preview.looseFiles.join(", ")}</span></li>
+        )}
+      </ul>
+      {offerAs && (
+        <form className="row" style={{ marginTop: 10, flexWrap: "wrap" }} onSubmit={(e) => { e.preventDefault(); if (valid) importAs(name); }}>
+          <span>Fix: import this whole folder as one acquisition of host</span>
+          <input className="input mono" value={host} onChange={(e) => setHost(e.target.value)} aria-label="Host name" size={16} />
+          <span>kind</span>
+          <input className="input mono" value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Acquisition kind" size={12} />
+          <button className="btn primary" disabled={!valid}><Icon name="download" />Import as <span className="mono">{name}</span></button>
+          {!valid && <span className="err-text">Host: letters, digits, . and - (no _). Kind: letters, digits, _ . -</span>}
+        </form>
+      )}
+      {offerAs && <p className="hint">Importing the same host and kind again replaces that acquisition, so give each distinct one its own kind.</p>}
+      <details style={{ marginTop: 8 }}>
+        <summary>Or fix the files and import again</summary>
+        <p className="hint">
+          Put each acquisition in its own folder named {ARTIFACT} (timestamp optional, HOST without <code>_</code>, e.g. <code>WEB01_20261124T071819Z_var_log</code> or <code>CLOUD01_gcp_logs</code>),
+          with the server paths inside it (<code>var_log/var/log/httpd/access_log</code>) and exported logs as plain files in it. Then pack those folders, not their parent:
+        </p>
+        <pre className="raw">tar -czf WEB01.tar.gz WEB01_20261124T071819Z_var_log WEB01_20261124T071819Z_etc_httpd</pre>
+      </details>
+    </div>
+  );
+}
+
+/** preview of an importable folder: folders grouped by host with a checkbox each, then Import selected; a format check when the layout is off */
+function PreviewImport({ id, path: root, nameHint, onImported, onError }: {
+  id: string; path: string; nameHint: string; onImported: () => void; onError?: (e: string) => void;
+}) {
+  const [path, setPath] = useState(root); // a subfolder once the format check opened one
   const [preview, setPreview] = useState<Preview | null>(null);
   const [err, setErr] = useState("");
   const [off, setOff] = useState<Set<string>>(new Set()); // unchecked folder names, sent as `exclude`
 
+  useEffect(() => setPath(root), [root]);
   useEffect(() => {
     setPreview(null);
     setErr("");
     setOff(new Set());
-    api<Preview>(`/api/incidents/${id}/import/preview`, { body: { path } }).then((r) => (r.ok ? setPreview(r.data) : setErr(r.err.error)));
-  }, [id, path]);
+    api<Preview>(`/api/incidents/${id}/import/preview`, { body: { path } }).then((r) => {
+      // folders like var_log are not <HOST>_<kind> folders: unchecked until someone ticks them
+      if (r.ok) { setPreview(r.data); setOff(new Set(r.data.artifacts.filter((a) => a.suspect).map((a) => a.name))); }
+      else { setErr(r.err.error); onError?.(r.err.error); }
+    });
+  }, [id, path]); // onError: a fresh closure each render, re-running on it would loop
 
-  async function startImport() {
-    const r = await api(`/api/incidents/${id}/import`, { body: { path, exclude: [...off] } });
+  async function startImport(as?: string) {
+    const r = await api(`/api/incidents/${id}/import`, { body: as ? { path, as } : { path, exclude: [...off] } });
     setErr(r.ok ? "" : r.err.error);
     if (r.ok) { setPreview(null); onImported(); }
   }
@@ -34,6 +119,7 @@ function PreviewImport({ id, path, onImported }: { id: string; path: string; onI
   return (
     <>
       {err && <div className="err-text" role="alert" style={{ marginTop: 6 }}>{err}</div>}
+      {path !== root && <p className="hint">Looking at <code>{rel(root, path)}</code> <button className="btn" onClick={() => setPath(root)}>Back</button></p>}
       {preview && (
         <div className="panel" style={{ marginTop: 8 }}>
           {byHost.map(([host, arts]) => (
@@ -49,9 +135,10 @@ function PreviewImport({ id, path, onImported }: { id: string; path: string; onI
               </tbody>
             </table>
           ))}
-          {preview.artifacts.length === 0 && <p className="muted">No <code>&lt;HOST&gt;_&lt;timestamp&gt;_&lt;kind&gt;</code> folders found in this location.</p>}
-          {preview.unmatched.length > 0 && <p className="muted">Not recognised (ignored): <span className="mono">{preview.unmatched.join(", ")}</span></p>}
-          <button className="btn primary" onClick={startImport} disabled={off.size === preview.artifacts.length}><Icon name="download" />Import selected</button>
+          {preview.artifacts.length > 0 && (
+            <button className="btn primary" onClick={() => startImport()} disabled={off.size === preview.artifacts.length}><Icon name="download" />Import selected</button>
+          )}
+          <FormatCheck key={path} preview={preview} path={path} root={root} nameHint={path === root ? nameHint : lastPart(path)} open={setPath} importAs={startImport} />
         </div>
       )}
     </>
@@ -73,7 +160,7 @@ function UploadTab({ id, onImported }: { id: string; onImported: () => void }) {
   function pick(f: File | null) {
     setFile(f);
     setPhase("idle");
-    setMsg(f && /\.zip$/i.test(f.name) ? "zip is not supported: use a .tar.gz (the acquisition script produces one)" : f && !/\.(tar\.gz|tgz|tar)$/i.test(f.name) ? "Only .tar.gz, .tgz and .tar archives can be uploaded" : "");
+    setMsg(f && !/\.(tar\.gz|tgz|tar|zip|csv)$/i.test(f.name) ? "Only .tar.gz, .tgz, .tar and .zip archives, or a single .csv log export, can be uploaded" : "");
   }
 
   function upload() {
@@ -113,10 +200,13 @@ function UploadTab({ id, onImported }: { id: string; onImported: () => void }) {
   return (
     <div>
       <div className="row">
-        <input type="file" accept=".tar.gz,.tgz,.tar" aria-label="Acquisition archive" onChange={(e) => pick(e.target.files?.[0] ?? null)} />
+        <input type="file" accept=".tar.gz,.tgz,.tar,.zip,.csv" aria-label="Acquisition archive or CSV log export" onChange={(e) => pick(e.target.files?.[0] ?? null)} />
         <button className="btn primary" onClick={upload} disabled={!file || !!msg || phase === "uploading" || phase === "extracting"}><Icon name="upload" />Upload</button>
       </div>
-      <p className="muted" style={{ margin: "6px 0" }}>The <code>.tar.gz</code> produced by the acquisition script. It is kept as received and extracted on the server.</p>
+      <p className="muted" style={{ margin: "6px 0" }}>
+        The <code>.tar.gz</code> produced by the acquisition script, another <code>.tar</code>/<code>.zip</code> of evidence, or a single <code>.csv</code> log export
+        (e.g. Google Cloud Logs Explorer). It is kept as received and extracted on the server; you name the host before importing if the layout needs it.
+      </p>
       {phase === "uploading" && file && (
         <div className="row">
           <div className="progress" style={{ flex: 1 }} role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}><div style={{ width: `${pct}%` }} /></div>
@@ -127,22 +217,67 @@ function UploadTab({ id, onImported }: { id: string; onImported: () => void }) {
       {phase === "ready" && <div className="row"><Badge kind="ok">extracted</Badge> Review the folders below and import them.</div>}
       {msg && <div className="err-text" role="alert">{msg}</div>}
       {job?.log && <details style={{ marginTop: 4 }}><summary>extraction log</summary><pre className="raw">{job.log}</pre></details>}
-      {phase === "ready" && <PreviewImport id={id} path={extracted} onImported={onImported} />}
+      {phase === "ready" && <PreviewImport id={id} path={extracted} nameHint={file?.name ?? ""} onImported={onImported} />}
     </div>
+  );
+}
+
+/** where a Server path import may come from and how to add a folder there (IR_IMPORT_ROOTS of the api) */
+function SetupHelp({ open }: { open: boolean }) {
+  const [info, setInfo] = useState<{ roots: string[]; docker: boolean } | null>(null);
+  useEffect(() => { api<{ roots: string[]; docker: boolean }>("/api/import-roots").then((r) => { if (r.ok) setInfo(r.data); }); }, []);
+  const roots = info?.roots.join(",") ?? "";
+  return (
+    <details open={open || undefined} style={{ marginTop: 6 }}>
+      <summary>How to set up a server path</summary>
+      <ol className="steps" style={{ marginTop: 8 }}>
+        <li>
+          Copy the evidence to the machine that runs the <b>api</b> (not the machine of your browser), one {ARTIFACT} folder per acquisition:
+          <pre className="raw">{`<case folder>                <- enter this path above
+  WEB01_20261124T071819Z_var_log/var_log/var/log/httpd/access_log
+  WEB01_20261124T071819Z_etc_httpd/...
+  CLOUD01_gcp_logs/downloaded-logs-20260101-070000.csv`}</pre>
+        </li>
+        <li>
+          The case folder must be inside a folder the running api allows (<code>IR_IMPORT_ROOTS</code>):
+          {info ? <ul style={{ margin: "4px 0" }}>{info.roots.map((r) => <li key={r} className="mono">{r}</li>)}</ul> : <span className="muted"> (api not reachable)</span>}
+        </li>
+        <li>
+          To allow another folder, restart the api with it added. Keep the folders already listed: the source view reads imported files from there.
+          {info?.docker ? (
+            <pre className="raw">{`# .env next to docker-compose.yml: that host folder is mounted read-only at /evidence
+EVIDENCE_DIR=D:\\Evidence
+docker compose up -d
+# then enter /evidence/<case folder> as the path`}</pre>
+          ) : (
+            <pre className="raw">{`# PowerShell, from the repo folder
+$env:IR_IMPORT_ROOTS="${roots ? roots + "," : ""}D:\\Evidence"; pnpm --filter @ir/api start
+# bash
+IR_IMPORT_ROOTS="${roots ? roots + "," : ""}/srv/evidence" pnpm --filter @ir/api start`}</pre>
+          )}
+        </li>
+      </ol>
+      <p className="hint">No access to the api machine? Use <b>Upload archive</b>: uploads need no setup.</p>
+    </details>
   );
 }
 
 function PathTab({ id, onImported }: { id: string; onImported: () => void }) {
   const [path, setPath] = useState("");
   const [submitted, setSubmitted] = useState("");
+  const [setupErr, setSetupErr] = useState(false);
   return (
     <div>
-      <form onSubmit={(e) => { e.preventDefault(); setSubmitted(path); }} className="row">
-        <input className="input mono" value={path} onChange={(e) => setPath(e.target.value)} placeholder="Absolute folder path on the server" aria-label="Evidence folder path" size={64} required />
+      <form onSubmit={(e) => { e.preventDefault(); setSetupErr(false); setSubmitted(path); }} className="row">
+        <input className="input mono" value={path} onChange={(e) => setPath(e.target.value)} placeholder="Absolute folder path on the api server" aria-label="Evidence folder path" size={64} required />
         <button className="btn"><Icon name="search" />Preview</button>
       </form>
-      <p className="muted" style={{ margin: "6px 0" }}>A folder on the IR server that holds the <code>&lt;HOST&gt;_&lt;timestamp&gt;_&lt;kind&gt;</code> folders. It must be inside <code>IR_IMPORT_ROOTS</code>.</p>
-      {submitted && <PreviewImport id={id} path={submitted} onImported={onImported} />}
+      <p className="muted" style={{ margin: "6px 0" }}>A folder on the api server that holds the {ARTIFACT} folders. It must be inside <code>IR_IMPORT_ROOTS</code>.</p>
+      <SetupHelp open={setupErr} />
+      {submitted && (
+        <PreviewImport id={id} path={submitted} nameHint={lastPart(submitted)} onImported={onImported}
+          onError={(e) => setSetupErr(e.includes("IR_IMPORT_ROOTS") || e.includes("does not exist"))} />
+      )}
     </div>
   );
 }

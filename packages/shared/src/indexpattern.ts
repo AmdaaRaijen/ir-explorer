@@ -25,6 +25,10 @@ const DEFAULT_COLS: [RegExp, string[]][] = [
   [/^system\.package$/, ["event.action", "package.name", "package.version", "package.architecture"]],
   [/^system\./, SYSTEM],
   [/^other\./, ["event.dataset", "log.level", "process.name", "message"]],
+  [/^gcp\.audit$/, ["event.action", "user.name", "source.ip", "event.outcome", "gcp.audit.resource_name", "gcp.bigquery.query"]],
+  [/^gcp\.firewall$/, ["event.action", "network.direction", "source.ip", "source.port", "destination.ip", "destination.port", "network.transport", "rule.name"]],
+  [/^gcp\.vpc_flows$/, ["source.ip", "source.port", "destination.ip", "destination.port", "network.transport", "network.bytes", "cloud.instance.name"]],
+  [/^gcp\./, ["log.level", "event.action", "event.outcome", "cloud.instance.id", "message"]],
   [/^auditd\./, ["event.action", "process.name", "user.name", "source.ip", "event.outcome", "message"]],
 ];
 export function defaultCols(index: string, datasets: string[]): string[] {

@@ -11,6 +11,7 @@ export const FIELDS: Record<string, FieldType> = {
   "log.level": "text", "process.pid": "int", "log.origin.file.name": "text", "log.origin.file.line": "int",
   "host.hostname": "text", "process.name": "text", "event.action": "text", "event.outcome": "text",
   "package.name": "text", "package.version": "text", "package.architecture": "text",
+  "source.port": "int", "destination.ip": "text", "destination.port": "int", "network.transport": "text", "network.direction": "text", "network.bytes": "bigint", "network.packets": "bigint", "rule.name": "text", "cloud.project.id": "text", "cloud.instance.id": "text", "cloud.instance.name": "text", "service.name": "text", "error.message": "text", "gcp.audit.resource_name": "text", "gcp.bigquery.query": "text", "gcp.bigquery.referenced_tables": "text", "gcp.bigquery.destination_table": "text", "gcp.bigquery.output_rows": "bigint", "gcp.bigquery.processed_bytes": "bigint",
 };
 
 export const ALIASES: Record<string, string> = {

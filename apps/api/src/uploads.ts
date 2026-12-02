@@ -1,14 +1,15 @@
 import type { FastifyInstance } from "fastify";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { chmod, mkdir, open, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, open, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 import { catalogDb, dataDir, rows } from "./db.js";
 import { enqueue, jobUpdater } from "./import.js";
-import { extractTar } from "./tar.js";
+import { extractTar, type TarStats } from "./tar.js";
+import { extractZip } from "./zip.js";
 
 const maxBytes = () => Math.floor(Number(process.env.IR_UPLOAD_MAX_GB ?? 50) * 1024 ** 3);
 const uploadDir = (incident: string, uploadId: string) => path.join(dataDir(), "uploads", incident, uploadId);
@@ -16,8 +17,8 @@ const uploadDir = (incident: string, uploadId: string) => path.join(dataDir(), "
 /** a plain file name: no directories, only [A-Za-z0-9._-] */
 export const sanitizeName = (n: string) => path.basename(n.replace(/\\/g, "/")).replace(/[^\w.\-]/g, "_").replace(/^\.+/, "_");
 
-// shortcut: only tar, tar.gz and tgz are extracted (zip needs a second reader); the guide tells people to use the script, which makes a .tar.gz
-const ALLOWED = /\.(tar\.gz|tgz|tar)$/i;
+// archives are extracted; a .csv (a cloud log export) is uploaded on its own and copied into extracted/ as is
+const ALLOWED = /\.(tar\.gz|tgz|tar|zip|csv)$/i;
 
 async function isGzip(file: string) {
   const fh = await open(file, "r");
@@ -41,14 +42,24 @@ export async function runExtract(incidentId: string, jobId: string, uploadId: st
     const file = path.join(dir, meta.name);
     const dest = path.join(dir, "extracted");
     await rm(dest, { recursive: true, force: true });
-    const src = (await isGzip(file)) ? createReadStream(file).pipe(createGunzip()) : createReadStream(file);
-    const st = await extractTar(src as AsyncIterable<Buffer>, dest, { maxBytes: maxBytes() });
+    let st: TarStats;
+    if (/\.csv$/i.test(meta.name)) {
+      await mkdir(dest);
+      await copyFile(file, path.join(dest, meta.name));
+      await chmod(path.join(dest, meta.name), 0o444);
+      st = { files: 1, dirs: 0, bytes: meta.size, skipped: { unsafe: 0, symlinks: 0, hardlinks: 0, special: 0 }, unsafeExamples: [] };
+    } else if (/\.zip$/i.test(meta.name)) st = await extractZip(file, dest, { maxBytes: maxBytes() });
+    else {
+      const src = (await isGzip(file)) ? createReadStream(file).pipe(createGunzip()) : createReadStream(file);
+      st = await extractTar(src as AsyncIterable<Buffer>, dest, { maxBytes: maxBytes() });
+    }
     log(`extracted ${st.files} files and ${st.dirs} directories (${st.bytes} bytes) to ${dest}`);
     const k = st.skipped;
     if (k.symlinks + k.hardlinks + k.special + k.unsafe > 0) {
-      log(`skipped: ${k.symlinks} symlinks, ${k.hardlinks} hardlinks, ${k.special} devices/fifos, ${k.unsafe} unsafe paths (absolute or containing ..)`);
+      log(`skipped: ${k.symlinks} symlinks, ${k.hardlinks} hardlinks, ${k.special} devices/fifos, ${k.unsafe} unsafe paths (absolute, containing .. or repeated)`);
       if (st.unsafeExamples.length) log(`unsafe examples: ${st.unsafeExamples.join(" | ")}`);
     }
+    if (k.unreadable) log(`skipped: ${k.unreadable} zip entries that are encrypted or use another compression method than deflate; extract those yourself`);
     await upd("done", 100);
   } catch (e) {
     await rm(path.join(dir, "extracted"), { recursive: true, force: true }).catch(() => {});
@@ -67,8 +78,7 @@ export function registerUploads(app: FastifyInstance) {
       const cat = await catalogDb();
       if (!(await rows(cat, `SELECT 1 FROM incidents WHERE id = $1`, [req.params.id])).length) return reply.code(404).send({ error: "not found" });
       const name = sanitizeName(req.query.name ?? "");
-      if (/\.zip$/i.test(name)) return reply.code(400).send({ error: "zip archives are not supported: upload a .tar.gz (the acquisition script produces one)" });
-      if (!name || !ALLOWED.test(name)) return reply.code(400).send({ error: "only .tar.gz, .tgz and .tar archives can be uploaded" });
+      if (!name || !ALLOWED.test(name)) return reply.code(400).send({ error: "only .tar.gz, .tgz, .tar and .zip archives, or a single .csv log export, can be uploaded" });
       const limit = maxBytes();
       const declared = Number(req.headers["content-length"] ?? 0);
       if (declared > limit) return reply.code(413).send({ error: `upload exceeds the limit of ${limit} bytes (IR_UPLOAD_MAX_GB)` });

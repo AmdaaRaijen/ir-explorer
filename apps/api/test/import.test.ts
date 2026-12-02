@@ -238,7 +238,8 @@ describe("preview and exclude", () => {
       "WEB01_20260101T000000Z_var_log", "WEB01_20260101T000100Z_var_www", "WEB01_20260101T000200Z_data_volatile", "WEB01_20260101T000300Z_httpd_errors",
       "WEB01_etc_httpd", "WEB01_etc_httpd_logs", "WEB01_system", "WEB01_tmp",
     ]);
-    expect(body.artifacts[0]).toEqual({ name: "WEB01_20260101T000000Z_var_log", host: "WEB01", kind: "var_log", acquiredAt: "2026-01-01T00:00:00Z", files: 1 });
+    expect(body.artifacts[0]).toEqual({ name: "WEB01_20260101T000000Z_var_log", host: "WEB01", kind: "var_log", acquiredAt: "2026-01-01T00:00:00Z", files: 1, suspect: false });
+    expect(body.nested).toEqual([]);
     expect(body.artifacts[1].files).toBe(3); // prefix dir + listing + times
     expect((await app.inject({ url: "/api/incidents/pv" })).json().acquisitions).toEqual([]);
     await app.close();

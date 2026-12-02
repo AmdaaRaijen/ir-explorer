@@ -8,7 +8,7 @@ export interface TarStats {
   dirs: number;
   bytes: number;
   /** entries that were not extracted, by reason; the archive is evidence, the listing already records links and devices */
-  skipped: { unsafe: number; symlinks: number; hardlinks: number; special: number };
+  skipped: { unsafe: number; symlinks: number; hardlinks: number; special: number; /** zip only: encrypted or another compression method */ unreadable?: number };
   unsafeExamples: string[];
 }
 

@@ -8,6 +8,7 @@ import { dedupeRotations, ingestAccessLog, isAccessLogPath } from "./access.js";
 import { ingestAppLog, isAppLogPath, isLaravelLogPath, laravelLogOffset } from "./applog.js";
 import { ingestAudit, isAuditPath } from "./audit.js";
 import { ingestErrorLog, isErrorLogPath } from "./errorlog.js";
+import { ingestGcpCsv, isGcpCsv } from "./gcp.js";
 import { UTMP_SIZE, ingestLogin, isLoginPath } from "./login.js";
 import { ingestMysqlLog, isMysqlLogPath } from "./mysql.js";
 import { ingestOtherLog, isOtherLogPath, isTextFile } from "./otherlog.js";
@@ -16,10 +17,11 @@ import { ingestSyslog, isSyslogPath, localMonth } from "./syslog.js";
 import { parseListing, parseTimes, type ListingEntry } from "./listing.js";
 import { resolveIncident } from "./resolve.js";
 
-export interface Artifact { host: string; acquiredAt: string | null; kind: string; dir: string }
+/** name = the artifact folder name, or the name given with `as` (import.ts runImport); it is what the acquisition id is made of */
+export interface Artifact { host: string; acquiredAt: string | null; kind: string; dir: string; name: string }
 
 /** `<HOST>_<YYYYMMDDTHHMMSSZ>_<kind>` or `<HOST>_<kind>` (HOST has no underscore) */
-export function parseArtifactName(name: string): Omit<Artifact, "dir"> | null {
+export function parseArtifactName(name: string): Omit<Artifact, "dir" | "name"> | null {
   const m = /^([^_]+)_(?:(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z_)?(.+)$/.exec(name);
   if (!m) return null;
   return { host: m[1], acquiredAt: m[2] ? `${m[2]}-${m[3]}-${m[4]}T${m[5]}:${m[6]}:${m[7]}Z` : null, kind: m[8] };
@@ -29,22 +31,51 @@ export async function scanArtifacts(root: string, exclude: string[] = []): Promi
   const out: Artifact[] = [];
   for (const e of await readdir(root, { withFileTypes: true })) {
     const a = e.isDirectory() && !exclude.includes(e.name) ? parseArtifactName(e.name) : null;
-    if (a) out.push({ ...a, dir: path.join(root, e.name) });
+    if (a) out.push({ ...a, dir: path.join(root, e.name), name: e.name });
   }
   return out.sort((a, b) => a.dir.localeCompare(b.dir));
 }
 
-/** what an import would pick up, without importing: matched folders (with a cheap top-level entry count) and folders that did not match */
+/** a folder name that parses as <HOST>_<kind> but whose "host" is a server top-level dir (var_log, etc_httpd): a prefix dir, i.e. the contents of one acquisition */
+const looksLikePrefix = (host: string) => TOP.has(host.toLowerCase());
+
+/**
+ * What an import would pick up, without importing: matched folders (with a cheap top-level entry count), folders that did not match,
+ * files directly in the folder (never imported, unless the folder is imported `as` one acquisition), matched folders that look like
+ * the contents of one acquisition (`suspect`), and, when nothing usable is here, subfolders up to 3 levels down that hold artifact folders
+ * (`nested`, relative to root with / separators).
+ */
 export async function previewArtifacts(root: string) {
-  const artifacts: { name: string; host: string; kind: string; acquiredAt: string | null; files: number }[] = [];
+  const artifacts: { name: string; host: string; kind: string; acquiredAt: string | null; files: number; suspect: boolean }[] = [];
   const unmatched: string[] = [];
+  const looseFiles: string[] = [];
   for (const e of await readdir(root, { withFileTypes: true })) {
+    if (e.isFile()) looseFiles.push(e.name);
     if (!e.isDirectory()) continue;
     const a = parseArtifactName(e.name);
-    if (a) artifacts.push({ name: e.name, ...a, files: (await readdir(path.join(root, e.name))).length });
+    if (a) artifacts.push({ name: e.name, ...a, files: (await readdir(path.join(root, e.name))).length, suspect: looksLikePrefix(a.host) });
     else unmatched.push(e.name);
   }
-  return { artifacts: artifacts.sort((a, b) => a.name.localeCompare(b.name)), unmatched: unmatched.sort() };
+  const nested: { path: string; artifacts: number }[] = [];
+  if (!artifacts.some((a) => !a.suspect)) {
+    // breadth first, so the shallowest wrapper folder comes first; capped so a big tree (a whole /var/www) is not walked
+    let level = [root], seen = 0;
+    for (let depth = 0; depth < 3 && level.length && nested.length < 5 && seen < 2000; depth++) {
+      const next: string[] = [];
+      for (const dir of level) {
+        const subs = (await readdir(dir, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory());
+        seen += subs.length;
+        const n = subs.filter((e) => { const a = parseArtifactName(e.name); return a && !looksLikePrefix(a.host); }).length;
+        if (n && dir !== root) nested.push({ path: path.relative(root, dir).split(path.sep).join("/"), artifacts: n });
+        else next.push(...subs.map((e) => path.join(dir, e.name)));
+      }
+      level = next;
+    }
+  }
+  return {
+    artifacts: artifacts.sort((a, b) => a.name.localeCompare(b.name)), unmatched: unmatched.sort(), looseFiles: looseFiles.sort().slice(0, 20),
+    nested: nested.slice(0, 5),
+  };
 }
 
 export interface FileRow {
@@ -109,7 +140,7 @@ async function alreadyIngested(c: DuckDBConnection, hostId: string, acqId: strin
  * Every subdirectory of the artifact dir is a prefix root (see prefixBase). Files directly in the artifact dir are indexed
  * as `/_acq/<artifact folder>/<file>`. Symlinks are listed, never followed. sha256 is computed for every regular file.
  */
-export async function walkTree(artifactDir: string): Promise<FileRow[]> {
+export async function walkTree(artifactDir: string, name = path.basename(artifactDir)): Promise<FileRow[]> {
   const out: FileRow[] = [];
   const add = (abs: string, p: string, type: string) =>
     out.push({
@@ -127,7 +158,7 @@ export async function walkTree(artifactDir: string): Promise<FileRow[]> {
   for (const e of await readdir(artifactDir, { withFileTypes: true })) {
     const abs = path.join(artifactDir, e.name);
     if (e.isDirectory()) await walk(abs, abs, prefixBase(e.name, await readdir(abs)));
-    else if (e.isFile()) add(abs, `/_acq/${path.basename(artifactDir)}/${e.name}`, "f");
+    else if (e.isFile()) add(abs, `/_acq/${name}/${e.name}`, "f");
   }
   // lstat + sha256 16 at a time: in trees of many small files (vendor/, node_modules) the per-file cost, not disk bandwidth, is what takes the time
   let next = 0;
@@ -177,7 +208,7 @@ async function hostOffset(c: DuckDBConnection, hostId: string): Promise<string |
 async function importAcquisition(incidentId: string, a: Artifact, log: (s: string) => void) {
   const cat = await catalogDb();
   const hostId = hid(incidentId, a.host);
-  const acqId = hid(hostId, path.basename(a.dir)) /* not the absolute path: moving the evidence folder must not duplicate */;
+  const acqId = hid(hostId, a.name) /* not the absolute path: moving the evidence folder must not duplicate */;
   const hostRow = await rows(cat, `SELECT 1 FROM hosts WHERE id = $1`, [hostId]);
   if (!hostRow.length) await rows(cat, `INSERT INTO hosts VALUES ($1, $2, $3, NULL)`, [hostId, incidentId, a.host]);
   await rows(cat, `INSERT OR REPLACE INTO acquisitions VALUES ($1, $2, $3, $4, CAST($5 AS TIMESTAMPTZ), now())`, [acqId, hostId, a.kind, a.dir, a.acquiredAt]);
@@ -189,7 +220,7 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
     if (e.isFile() && e.name.endsWith("_listing.txt")) for (const l of parseListing(await readFile(path.join(a.dir, e.name), "utf8"))) listing.push(l);
     if (e.isFile() && e.name.endsWith("_times.txt")) for (const [p, v] of parseTimes(await readFile(path.join(a.dir, e.name), "utf8"))) times.set(p, v);
   }
-  const files = mergeFiles(await walkTree(a.dir), listing, times);
+  const files = mergeFiles(await walkTree(a.dir, a.name), listing, times);
   const fileId = (p: string) => hid(acqId, p);
 
   const c = await (await incidentDb(incidentId)).connect();
@@ -212,8 +243,11 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
       SELECT id, host_id, acquisition_id, path, stored_path, type, CAST(size AS BIGINT), mode, owner, "group", link_target, CAST(mtime AS TIMESTAMPTZ), sha256,
              CAST(atime AS TIMESTAMPTZ), CAST(ctime AS TIMESTAMPTZ) FROM stage_files`);
 
+    // cloud log exports are found by their header, wherever they are in the acquisition
+    const gcp = new Set<string>();
+    for (const f of files) if (f.type === "f" && f.stored_path && (await isGcpCsv(f.stored_path))) gcp.add(f.path);
     // every file under /var/log is a log: the specific parsers first, the generic one for the rest (see ingest below)
-    const isLog = (p: string) => isAccessLogPath(p) || isErrorLogPath(p) || isOtherLogPath(p) || isAppLogPath(p);
+    const isLog = (p: string) => gcp.has(p) || isAccessLogPath(p) || isErrorLogPath(p) || isOtherLogPath(p) || isAppLogPath(p);
     const logFiles = new Map(files.filter((f) => f.type === "f" && f.stored_path && isLog(f.path)).map((f) => [f.path, f]));
     const { keep, skipped } = dedupeRotations([...logFiles.keys()]);
     for (const p of skipped) log(`skip ${a.host}:${p} (plain rotation of the same log exists)`);
@@ -240,6 +274,10 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
       const ref = { hostId, acquisitionId: acqId, fileId: fileId(p), path: p, storedPath: f.stored_path!, skipLines: grown };
       if (isAccessLogPath(p) || isAuditPath(p)) {
         log(`${a.host}:${p} ${await (isAuditPath(p) ? ingestAudit(c, ref) : ingestAccessLog(c, ref))} lines`);
+        continue;
+      }
+      if (gcp.has(p)) {
+        log(`${a.host}:${p} ${await ingestGcpCsv(c, ref)} records`);
         continue;
       }
       if (isLoginPath(p)) {
@@ -291,10 +329,12 @@ export function jobUpdater(jobId: string) {
   return { log: (s: string) => lines.push(s), upd };
 }
 
-export async function runImport(incidentId: string, jobId: string, root: string, exclude: string[] = []) {
+/** as: import `root` itself as one acquisition with this artifact name (`<HOST>_[<timestamp>_]<kind>`), for evidence not laid out as artifact folders */
+export async function runImport(incidentId: string, jobId: string, root: string, exclude: string[] = [], as?: string) {
   const { log, upd } = jobUpdater(jobId);
   try {
-    const arts = await scanArtifacts(root, exclude);
+    const named = as ? parseArtifactName(as) : null;
+    const arts = named ? [{ ...named, dir: root, name: as! }] : await scanArtifacts(root, exclude);
     if (!arts.length) throw new Error("no artifact folders (<HOST>_<timestamp>_<kind>) found");
     await upd("running", 0);
     let i = 0;
@@ -335,6 +375,7 @@ export function enqueue(incidentId: string, run: () => Promise<void>) {
   queues.set(incidentId, next);
   return next;
 }
-export const enqueueImport = (incidentId: string, jobId: string, root: string, exclude: string[] = []) => enqueue(incidentId, () => runImport(incidentId, jobId, root, exclude));
+export const enqueueImport = (incidentId: string, jobId: string, root: string, exclude: string[] = [], as?: string) =>
+  enqueue(incidentId, () => runImport(incidentId, jobId, root, exclude, as));
 export const enqueueResolve = (incidentId: string, jobId: string) => enqueue(incidentId, () => runResolve(incidentId, jobId));
 export const idle = (incidentId: string) => queues.get(incidentId) ?? Promise.resolve();
