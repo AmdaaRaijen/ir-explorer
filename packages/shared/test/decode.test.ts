@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { base64Decode, decodeLoggedUrl, hexDecode, percentDecode, urlDecode } from "../src/decode.js";
+import { base64Decode, decodeLoggedUrl, hexDecode, percentDecode, urlBase64Parts, urlDecode } from "../src/decode.js";
 
 describe("urlDecode", () => {
   it("decodes percent escapes and plus-as-space", () => expect(urlDecode("a+b%2Bc%20d%C3%A9")).toBe("a b+c dé"));
@@ -54,5 +54,20 @@ describe("hexDecode", () => {
   it("throws on odd length or non-hex", () => {
     expect(() => hexDecode("414")).toThrow();
     expect(() => hexDecode("zz")).toThrow();
+  });
+});
+
+describe("urlBase64Parts", () => {
+  const b64 = (s: string) => Buffer.from(s).toString("base64");
+  it("decodes base64 path segments and query values that hold text", () => {
+    expect(urlBase64Parts(`/api/export/txt/${b64("file:///etc/hosts")}`)).toBe("file:///etc/hosts");
+    expect(urlBase64Parts(`/x/${encodeURIComponent(b64("php://filter/convert.base64-encode/resource=/var/www/.env"))}?u=${b64("http://169.254.169.254/")}`))
+      .toBe("php://filter/convert.base64-encode/resource=/var/www/.env | http://169.254.169.254/");
+  });
+  it("ignores ids, hashes, words and binary", () => {
+    expect(urlBase64Parts("/api/user/avatar/3a9d7c21-5b8e-4f60-a2d4-91e0c6b7f835")).toBeNull();
+    expect(urlBase64Parts("/api/report/detail/c4a1e92b07d35f68a0b9e1d2f7c84a63")).toBeNull();
+    expect(urlBase64Parts(`/img/${Buffer.from([0, 1, 2, 250, 251, 252, 3, 4, 5, 6, 7, 8]).toString("base64")}`)).toBeNull();
+    expect(urlBase64Parts("/")).toBeNull();
   });
 });

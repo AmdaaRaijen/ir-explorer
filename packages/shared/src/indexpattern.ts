@@ -18,6 +18,7 @@ const WEB = ["source.ip", "http.request.method", "http.response.status_code", "h
 const SYSTEM = ["host.hostname", "process.name", "event.action", "event.outcome", "user.name", "source.ip", "message"];
 /** table columns when the user has not picked any: by dataset family when the index holds one family, else dataset + message */
 const DEFAULT_COLS: [RegExp, string[]][] = [
+  [/^gcp\.ingress\.access$/, ["source.ip", "http.request.method", "http.response.status_code", "http.response.body.bytes", "url.decoded", "ir.url.base64"]],
   [/\.access$/, WEB],
   [/^mysql\./, ["log.level", "event.action", "user.name", "source.ip", "message"]],
   [/\.error$/, ["log.level", "source.ip", "ir.code.symbol", "message"]],
@@ -28,6 +29,8 @@ const DEFAULT_COLS: [RegExp, string[]][] = [
   [/^gcp\.audit$/, ["event.action", "user.name", "source.ip", "event.outcome", "gcp.audit.resource_name", "gcp.bigquery.query"]],
   [/^gcp\.firewall$/, ["event.action", "network.direction", "source.ip", "source.port", "destination.ip", "destination.port", "network.transport", "rule.name"]],
   [/^gcp\.vpc_flows$/, ["source.ip", "source.port", "destination.ip", "destination.port", "network.transport", "network.bytes", "cloud.instance.name"]],
+  [/^gcp\.gke_metadata$/, ["kubernetes.pod.name", "source.ip", "url.path", "http.response.status_code", "message"]],
+  [/^gcp\.cloudsql\./, ["log.level", "event.action", "event.outcome", "user.name", "source.ip", "message"]],
   [/^gcp\./, ["log.level", "event.action", "event.outcome", "cloud.instance.id", "message"]],
   [/^auditd\./, ["event.action", "process.name", "user.name", "source.ip", "event.outcome", "message"]],
 ];

@@ -1,4 +1,5 @@
 import type { DuckDBConnection } from "@duckdb/node-api";
+import { decodeLoggedUrl, urlBase64Parts } from "@ir/shared";
 import { lines, type LogRef } from "./access.js";
 
 /** RFC 4180 fields of one complete record (quoted fields may hold commas, "" and newlines) */
@@ -55,6 +56,28 @@ export const gcpDataset = (logName: string) => {
   return id.startsWith("cloudaudit.googleapis.com/") ? "gcp.audit" : "gcp." + (id.split("/").pop()!.toLowerCase().replace(/[^a-z0-9_]+/g, "_") || "log");
 };
 
+// ingress-nginx default log format: remote_addr - remote_user [time] "request" status bytes "referer" "ua" request_length request_time
+// [upstream name] [alternative upstream] upstream_addr upstream_response_length upstream_response_time upstream_status req_id
+const Q = String.raw`"((?:[^"\\]|\\.)*)"`;
+const INGRESS = new RegExp(String.raw`^(\S+) - (\S+) \[([^\]]+)\] ${Q} (\d{3}) (\d+) ${Q} ${Q} \d+ \S+ \[([^\]]*)\] \[[^\]]*\] (.*)$`);
+// Cloud SQL for PostgreSQL: 2026-01-01 00:00:00.000 UTC [123]: [1-1] db=d,user=u FATAL:  message
+const PG = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? \S+ \[(\d+)\]: \[[^\]]*\] (?:db=[^,]*,user=(\S*) )?([A-Z]+):\s+(.*)$/s;
+
+/** dataset of a record: by its log, refined for text payloads in a known format (ingress access lines, the GKE metadata server, Cloud SQL) */
+export function gcpRecordDataset(o: Record<string, string>): string {
+  if (o["resource.type"] === "k8s_container" && INGRESS.test(o.textPayload ?? "")) return "gcp.ingress.access";
+  if (o["resource.labels.container_name"] === "gke-metadata-server") return "gcp.gke_metadata";
+  if (o["resource.type"] === "cloudsql_database" && /postgres/.test(o.logName ?? "")) return "gcp.cloudsql.postgres";
+  return gcpDataset(o.logName ?? "");
+}
+
+const nd = (v: string | undefined) => (v === "-" || v === "" ? undefined : v);
+/** url.original / path / query / decoded and the base64 it hides */
+const urlFields = (u: string) => ({
+  "url.original": u, "url.path": u.split("?")[0], "url.query": u.includes("?") ? u.slice(u.indexOf("?") + 1) : undefined,
+  "url.decoded": decodeLoggedUrl(u), "ir.url.base64": urlBase64Parts(u) ?? undefined,
+});
+
 const PROTO: Record<string, string> = { "1": "icmp", "6": "tcp", "17": "udp", "58": "ipv6-icmp" };
 
 /**
@@ -66,13 +89,49 @@ const PROTO: Record<string, string> = { "1": "icmp", "6": "tcp", "17": "udp", "5
  *   denied, dropped), network.direction and rule.name (firewall rule), network.bytes / packets (flows), cloud.instance.name (the VM the rule
  *   applied to, or the flow's reporting side).
  * gcp.shielded_vm_integrity: event.action early_boot_report / late_boot_report, event.outcome from policyEvaluationPassed.
+ * gcp.ingress.access (ingress-nginx line in textPayload): the access log fields (source.ip, user.name, http.*, url.*, user_agent), service.name
+ *   = upstream name, destination.ip/port = upstream pod, ir.url.base64 = text hidden as base64 in the URL.
+ * gcp.gke_metadata: source.ip/port of the pod calling the metadata server (remote-addr), url.* and status of its request.
+ * gcp.cloudsql.postgres: process.pid, user.name, log.level from the line, source.ip (host "..."), rejected / failed logins as
+ *   event.action authentication + event.outcome failure, "connection authorized" as success.
+ * Container records also get kubernetes.namespace / pod.name / container.name.
  * shortcut: protoPayload.serviceData (legacy BigQuery AuditData) comes out of the console export as "[object Object]"; its query is only in
  * the newer metadata.job* columns, which BigQuery logs next to it.
  */
 export function gcpFields(o: Record<string, string>, ds: string): Record<string, string | undefined> {
   const p = (k: string) => o[`protoPayload.${k}`];
   const j = (k: string) => o[`jsonPayload.${k}`];
-  const base = { "log.level": o.severity, "cloud.project.id": o["resource.labels.project_id"], "cloud.instance.id": o["resource.labels.instance_id"] };
+  const base = {
+    "log.level": o.severity, "cloud.project.id": o["resource.labels.project_id"], "cloud.instance.id": o["resource.labels.instance_id"],
+    "kubernetes.namespace": o["resource.labels.namespace_name"], "kubernetes.pod.name": o["resource.labels.pod_name"],
+    "kubernetes.container.name": o["resource.labels.container_name"],
+  };
+  const text = o.textPayload ?? j("message") ?? "";
+  if (ds === "gcp.ingress.access") {
+    const m = INGRESS.exec(text)!;
+    const req = /^(\S+) (.*?)(?: (HTTP\/[\d.]+))?$/.exec(m[4]);
+    const up = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d+)/.exec(m[10]);
+    return {
+      ...base, "source.ip": m[1], "user.name": nd(m[2]), "http.request.method": req?.[1], ...(req ? urlFields(req[2]) : {}), "http.version": req?.[3],
+      "http.response.status_code": m[5], "http.response.body.bytes": m[6], "http.request.referrer": nd(m[7]), "user_agent.original": nd(m[8]),
+      "service.name": nd(m[9]), "destination.ip": up?.[1], "destination.port": up?.[2],
+    };
+  }
+  if (ds === "gcp.gke_metadata") {
+    const from = /remote-addr:([0-9a-fA-F.:]+):(\d+)/.exec(text);
+    const req = /\] "([^"]*)" HTTP\/(\d{3})/.exec(text);
+    return { ...base, "source.ip": from?.[1], "source.port": from?.[2], ...(req ? urlFields(req[1]) : {}), "http.response.status_code": req?.[2] };
+  }
+  if (ds === "gcp.cloudsql.postgres") {
+    const m = PG.exec(text);
+    if (!m) return base;
+    const failed = /pg_hba\.conf rejects|authentication failed/.test(m[4]), ok = /^connection authorized/.test(m[4]);
+    return {
+      ...base, "process.pid": m[1], "user.name": m[2] || /user[= ]"?([^",\s]+)/.exec(m[4])?.[1], "log.level": m[3],
+      "source.ip": /host[= ]"?([0-9a-fA-F.:]+)/.exec(m[4])?.[1],
+      "event.action": failed || ok ? "authentication" : undefined, "event.outcome": failed ? "failure" : ok ? "success" : undefined,
+    };
+  }
   if (ds === "gcp.audit") {
     const job = (k: string) => p(`metadata.jobChange.job.${k}`) ?? p(`metadata.jobInsertion.job.${k}`);
     const failed = (p("status.code") ?? "0") !== "0" || job("jobStatus.errorResult.code") !== undefined;
@@ -115,11 +174,16 @@ const COLS: [string, string][] = [
   ["gcp.bigquery.output_rows", "BIGINT"], ["gcp.bigquery.processed_bytes", "BIGINT"], ["source.port", "INTEGER"], ["destination.ip", "VARCHAR"],
   ["destination.port", "INTEGER"], ["network.transport", "VARCHAR"], ["network.direction", "VARCHAR"], ["rule.name", "VARCHAR"],
   ["network.bytes", "BIGINT"], ["network.packets", "BIGINT"],
+  ["kubernetes.namespace", "VARCHAR"], ["kubernetes.pod.name", "VARCHAR"], ["kubernetes.container.name", "VARCHAR"],
+  ["http.request.method", "VARCHAR"], ["url.original", "VARCHAR"], ["url.path", "VARCHAR"], ["url.query", "VARCHAR"], ["url.decoded", "VARCHAR"],
+  ["ir.url.base64", "VARCHAR"], ["http.version", "VARCHAR"], ["http.response.status_code", "INTEGER"], ["http.response.body.bytes", "BIGINT"],
+  ["http.request.referrer", "VARCHAR"], ["process.pid", "INTEGER"],
 ];
 
 /**
  * Google Cloud Logging CSV export into gcp.<log> events, one per CSV record: line_no = the record's first line (the header is line 1 and
- * is not an event), message = the record's non-empty columns as a JSON object, @timestamp from `timestamp` (UTC), ECS fields from gcpFields.
+ * is not an event), message = the record's textPayload (the log line as written) when it has one, else its non-empty columns as a JSON
+ * object, @timestamp from `timestamp` (UTC), dataset from gcpRecordDataset, ECS fields from gcpFields.
  * A record with another field count than the header is kept as gcp.unparsed with its raw text.
  */
 export async function ingestGcpCsv(c: DuckDBConnection, f: LogRef): Promise<number> {
@@ -137,9 +201,9 @@ export async function ingestGcpCsv(c: DuckDBConnection, f: LogRef): Promise<numb
       else {
         const o: Record<string, string> = {};
         head.forEach((k, i) => { if (v[i] !== "") o[k] = v[i]; });
-        const ds = gcpDataset(o.logName ?? "");
+        const ds = gcpRecordDataset(o);
         const e = gcpFields(o, ds);
-        row = [o.timestamp, ds, JSON.stringify(o), ...COLS.map(([k]) => e[k])];
+        row = [o.timestamp, ds, o.textPayload ?? JSON.stringify(o), ...COLS.map(([k]) => e[k])];
       }
       app.appendInteger(no);
       for (let i = 0; i < 3 + COLS.length; i++) row[i] === undefined ? app.appendNull() : app.appendVarchar(row[i]!);

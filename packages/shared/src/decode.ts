@@ -80,6 +80,25 @@ export function base64Decode(s: string): string {
   return bytesToText(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
 }
 
+/**
+ * Text hidden as base64 in a URL (`/api/export/txt/ZmlsZTovLy9ldGMvaG9zdHM=` -> `file:///etc/hosts`): every path segment and query
+ * value of 12+ base64 characters that decodes to readable text (no control characters, >= 90% printable ASCII), joined with " | ".
+ * Ids, hashes and words decode to binary noise and are left out. null when there is none.
+ */
+export function urlBase64Parts(url: string): string | null {
+  const parts = url.split(/[/?&=#]/).map((p) => percentDecode(p)).filter((p) => p.length >= 12 && /^[A-Za-z0-9+/_-]+={0,2}$/.test(p));
+  const out: string[] = [];
+  for (const p of parts) {
+    let t: string;
+    try { t = base64Decode(p); } catch { continue; }
+    // C0 controls other than tab/CR/LF, DEL, C1 controls or U+FFFD: binary, not text
+    if (!t || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f�]/.test(t)) continue;
+    if ((t.match(/[\x20-\x7e\t\r\n]/g)?.length ?? 0) / t.length < 0.9) continue;
+    out.push(t);
+  }
+  return out.length ? out.join(" | ") : null;
+}
+
 /** accepts `41 42`, `0x4142`, `\x41\x42`, `%41%42`, `41:42`; throws on odd length or non-hex */
 export function hexDecode(s: string): string {
   const t = s.trim().replace(/^0x/i, "").replace(/\\x|%|[\s:,]/gi, "");
