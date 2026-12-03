@@ -8,7 +8,7 @@ Incident response workbench for compromised web servers. Ingest the logs and sou
 
 - **Ingest** an acquisition folder or an uploaded `.tar.gz`: Apache, nginx and Tomcat access logs; Apache, nginx and PHP error logs; Laravel and CodeIgniter app logs; secure/auth, syslog, auditd, wtmp/btmp, MySQL and yum logs; every other text file under `/var/log`. Each event keeps its exact source address (`acquisition + file + line_no`); unparsed lines are kept, never dropped.
 - **Discover**: KQL-subset search over ECS fields, histogram, top values, context lines, URL/base64/hex decoding.
-- **Resolve** each request to code: the active Apache or nginx config gives the vhost and DocumentRoot, then the request is matched to a file (`exact`), a framework route (`route`: CodeIgniter 3 + HMVC, Laravel, WordPress), the front controller (`guess`), or flagged as `missing` (2xx for a file no acquisition has).
+- **Resolve** each request to code: the active Apache or nginx config gives the vhost and DocumentRoot, then the request is matched to a file (`exact`), a framework route (`route`: CodeIgniter 3 + HMVC, Laravel, WordPress), the front controller (`guess`), or flagged as `missing` (2xx for a file no acquisition has). See [docs/resolver.md](docs/resolver.md) for the full support matrix (what resolves by language/framework, and what doesn't).
 - **Source view** with Monaco, linked both ways: request to line, file to every request that hit it.
 - **MCP** (`POST /mcp`): read-only tools for agents; every result is wrapped as untrusted evidence.
 - **Export** the current query as an Elasticsearch `_bulk` NDJSON body.
