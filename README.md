@@ -9,6 +9,7 @@ Incident response workbench for compromised web servers. Ingest the logs and sou
 - **Ingest** an acquisition folder or an uploaded `.tar.gz`: Apache, nginx and Tomcat access logs; Apache, nginx and PHP error logs; Laravel and CodeIgniter app logs; secure/auth, syslog, auditd, wtmp/btmp, MySQL and yum logs; every other text file under `/var/log`. Each event keeps its exact source address (`acquisition + file + line_no`); unparsed lines are kept, never dropped.
 - **Discover**: KQL-subset search over ECS fields, histogram, top values, context lines, URL/base64/hex decoding.
 - **Resolve** each request to code: the active Apache or nginx config gives the vhost and DocumentRoot, then the request is matched to a file (`exact`), a framework route (`route`: CodeIgniter 3 + HMVC, Laravel, WordPress), the front controller (`guess`), or flagged as `missing` (2xx for a file no acquisition has). See [docs/resolver.md](docs/resolver.md) for the full support matrix (what resolves by language/framework, and what doesn't).
+- **Attack detection & attacker IP tracking**: runs automatically after import and resolve to tag signature attacks (`webshell`, `rce`, `sqli`, `path_traversal`, `ssrf`, `xss`, `sensitive_file`, `web_scan`) and behavioral attacks (404 scan bursts; SSH, MySQL and web login brute force) in `ir.attack.type` / `ir.attack.rule`. Every source IP that triggers a rule is tagged `ir.attacker:true` across all of its events and summarized on the incident overview with IP search, pagination, and one-click links into Discover (`attacker:true`, `attack:*`, or per-IP activity).
 - **Source view** with Monaco, linked both ways: request to line, file to every request that hit it.
 - **MCP** (`POST /mcp`): read-only tools for agents; every result is wrapped as untrusted evidence.
 - **Export** the current query as an Elasticsearch `_bulk` NDJSON body.
@@ -22,6 +23,10 @@ Discover with a base64 payload decoded in the event detail:
 Requests answered with 200 for a file no acquisition contains, listed as indicators of compromise:
 
 ![Discover filtered to missing files](docs/screenshots/missing-ioc.png)
+
+Detected attackers and attacker IP tracking on the incident overview (with IP search, pagination, and one-click tracking into Discover):
+
+![Detected attackers and attacker IP tracking](docs/screenshots/attack-detection.png)
 
 Incident overview with the acquisition checklist:
 
