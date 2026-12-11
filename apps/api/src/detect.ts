@@ -1,4 +1,4 @@
-import { incidentDb } from "./db.js";
+import { clearIncidentCache, incidentDb } from "./db.js";
 
 export interface AttackRule {
   type: string;
@@ -230,6 +230,7 @@ export async function detectIncident(incidentId: string, log: (s: string) => voi
     )).getRowObjectsJson() as { t: string; n: string }[];
     const [att] = (await c.runAndReadAll(`SELECT count(*) AS n FROM attackers`)).getRowObjectsJson() as { n: string }[];
     await c.run("COMMIT");
+    clearIncidentCache(incidentId);
 
     const total = byType.reduce((s, r) => s + Number(r.n), 0);
     const detail = byType.length ? ` (${byType.map((r) => `${r.t} ${r.n}`).join(", ")})` : "";

@@ -2,7 +2,7 @@ import { bytesToText } from "@ir/shared";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { createReadStream } from "node:fs";
 import path from "node:path";
-import { catalogDb, incidentDb, rows } from "./db.js";
+import { catalogDb, incidentCache, incidentDb, rows } from "./db.js";
 import { evidencePath, readEvidence } from "./roots.js";
 
 class Bad extends Error {}
@@ -150,15 +150,29 @@ export function registerSource(app: FastifyInstance) {
       return { suffix, files };
     });
 
-    s.get(`${P}/vhosts`, async (req: Req) => {
-      const list = await rows<Record<string, any>>(await db(req),
-        `SELECT v.*, (SELECT f.id FROM files f WHERE f.host_id = v.host_id AND f.path = v.conf_file ORDER BY (f.stored_path IS NOT NULL) DESC LIMIT 1) AS conf_file_id FROM vhosts v ORDER BY v.host_id, v.is_default, v.conf_file, v.conf_line`);
-      const hosts = new Map((await rows<{ id: string; hostname: string }>(await catalogDb(), `SELECT id, hostname FROM hosts WHERE incident_id = $1`, [req.params.id])).map((h) => [h.id, h.hostname]));
-      return list.map((v) => ({
-        id: v.id, host_id: v.host_id, hostname: hosts.get(v.host_id) ?? null, server_name: v.server_name, server_aliases: JSON.parse(v.server_aliases ?? "[]"),
-        document_root: v.document_root, access_logs: JSON.parse(v.access_logs ?? "[]"), error_log: v.error_log, conf_file: v.conf_file, conf_line: v.conf_line,
-        conf_file_id: v.conf_file_id, is_default: v.is_default,
+    s.get(`${P}/vhosts`, async (req: Req) =>
+      incidentCache(req.params.id, "vhosts", async () => {
+        const [list, hostRows] = await Promise.all([
+          rows<Record<string, any>>(await db(req),
+            `WITH cf AS (
+               SELECT f.host_id, f.path, f.id
+               FROM files f
+               JOIN (SELECT DISTINCT host_id, conf_file FROM vhosts WHERE conf_file IS NOT NULL) vc
+                 ON f.host_id = vc.host_id AND f.path = vc.conf_file
+               QUALIFY row_number() OVER (PARTITION BY f.host_id, f.path ORDER BY (f.stored_path IS NOT NULL) DESC, f.id) = 1
+             )
+             SELECT v.*, cf.id AS conf_file_id
+             FROM vhosts v
+             LEFT JOIN cf ON cf.host_id = v.host_id AND cf.path = v.conf_file
+             ORDER BY v.host_id, v.is_default, v.conf_file, v.conf_line`),
+          rows<{ id: string; hostname: string }>(await catalogDb(), `SELECT id, hostname FROM hosts WHERE incident_id = $1`, [req.params.id]),
+        ]);
+        const hosts = new Map(hostRows.map((h) => [h.id, h.hostname]));
+        return list.map((v) => ({
+          id: v.id, host_id: v.host_id, hostname: hosts.get(v.host_id) ?? null, server_name: v.server_name, server_aliases: JSON.parse(v.server_aliases ?? "[]"),
+          document_root: v.document_root, access_logs: JSON.parse(v.access_logs ?? "[]"), error_log: v.error_log, conf_file: v.conf_file, conf_line: v.conf_line,
+          conf_file_id: v.conf_file_id, is_default: v.is_default,
+        }));
       }));
-    });
   });
 }

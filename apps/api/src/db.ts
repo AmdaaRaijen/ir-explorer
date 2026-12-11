@@ -1,6 +1,6 @@
 import { DuckDBInstance } from "@duckdb/node-api";
 import { createHash } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -25,9 +25,6 @@ const INCIDENT = [
   `CREATE TABLE IF NOT EXISTS vhosts(id VARCHAR, host_id VARCHAR, server_name VARCHAR, server_aliases VARCHAR, document_root VARCHAR, access_logs VARCHAR, error_log VARCHAR, aliases VARCHAR, directory_index VARCHAR, conf_file VARCHAR, conf_line INTEGER, is_default BOOLEAN)`,
   `CREATE TABLE IF NOT EXISTS attackers(ip VARCHAR PRIMARY KEY, attacks VARCHAR, rules VARCHAR, attack_events BIGINT, total_events BIGINT, first_seen TIMESTAMPTZ, last_seen TIMESTAMPTZ)`,
   `CREATE TABLE IF NOT EXISTS files(id VARCHAR, host_id VARCHAR, acquisition_id VARCHAR, path VARCHAR, stored_path VARCHAR, type VARCHAR, size BIGINT, mode VARCHAR, owner VARCHAR, "group" VARCHAR, link_target VARCHAR, mtime TIMESTAMPTZ, sha256 VARCHAR, atime TIMESTAMPTZ, ctime TIMESTAMPTZ)`,
-  // incident DBs created before atime/ctime existed
-  `ALTER TABLE files ADD COLUMN IF NOT EXISTS atime TIMESTAMPTZ`,
-  `ALTER TABLE files ADD COLUMN IF NOT EXISTS ctime TIMESTAMPTZ`,
   `CREATE TABLE IF NOT EXISTS events(id VARCHAR, host_id VARCHAR, acquisition_id VARCHAR, file_id VARCHAR, line_no INTEGER,
     "@timestamp" TIMESTAMPTZ, "event.dataset" VARCHAR, message VARCHAR, "source.ip" VARCHAR, "http.request.method" VARCHAR,
     "url.path" VARCHAR, "url.query" VARCHAR, "url.original" VARCHAR, "url.decoded" VARCHAR, "http.version" VARCHAR,
@@ -40,27 +37,51 @@ const INCIDENT = [
     "source.port" INTEGER, "destination.ip" VARCHAR, "destination.port" INTEGER, "network.transport" VARCHAR, "network.direction" VARCHAR, "network.bytes" BIGINT, "network.packets" BIGINT, "rule.name" VARCHAR, "cloud.project.id" VARCHAR, "cloud.instance.id" VARCHAR, "cloud.instance.name" VARCHAR, "service.name" VARCHAR, "error.message" VARCHAR, "gcp.audit.resource_name" VARCHAR, "gcp.bigquery.query" VARCHAR, "gcp.bigquery.referenced_tables" VARCHAR, "gcp.bigquery.destination_table" VARCHAR, "gcp.bigquery.output_rows" BIGINT, "gcp.bigquery.processed_bytes" BIGINT,
     "kubernetes.namespace" VARCHAR, "kubernetes.pod.name" VARCHAR, "kubernetes.container.name" VARCHAR, "ir.url.base64" VARCHAR,
     "ir.attack.type" VARCHAR, "ir.attack.rule" VARCHAR, "ir.attacker" VARCHAR)`,
-  // incident DBs created before the error / system log parsers; inserts name their columns, so the order does not matter
-  ...[`"log.level" VARCHAR`, `"process.pid" INTEGER`, `"log.origin.file.name" VARCHAR`, `"log.origin.file.line" INTEGER`,
-    `"host.hostname" VARCHAR`, `"process.name" VARCHAR`, `"event.action" VARCHAR`, `"event.outcome" VARCHAR`,
-    `"package.name" VARCHAR`, `"package.version" VARCHAR`, `"package.architecture" VARCHAR`,
-    // cloud log exports (gcp.ts)
-    `"source.port" INTEGER`, `"destination.ip" VARCHAR`, `"destination.port" INTEGER`, `"network.transport" VARCHAR`, `"network.direction" VARCHAR`, `"network.bytes" BIGINT`, `"network.packets" BIGINT`, `"rule.name" VARCHAR`, `"cloud.project.id" VARCHAR`, `"cloud.instance.id" VARCHAR`, `"cloud.instance.name" VARCHAR`, `"service.name" VARCHAR`, `"error.message" VARCHAR`, `"gcp.audit.resource_name" VARCHAR`, `"gcp.bigquery.query" VARCHAR`, `"gcp.bigquery.referenced_tables" VARCHAR`, `"gcp.bigquery.destination_table" VARCHAR`, `"gcp.bigquery.output_rows" BIGINT`, `"gcp.bigquery.processed_bytes" BIGINT`,
-    `"kubernetes.namespace" VARCHAR`, `"kubernetes.pod.name" VARCHAR`, `"kubernetes.container.name" VARCHAR`, `"ir.url.base64" VARCHAR`,
-    `"ir.attack.type" VARCHAR`, `"ir.attack.rule" VARCHAR`, `"ir.attacker" VARCHAR`].map((c) => `ALTER TABLE events ADD COLUMN IF NOT EXISTS ${c}`),
+];
+
+// columns added after initial schema; only ALTER when missing so cold opens do not emit 39 DDL write transactions
+const INCIDENT_MIGRATIONS: [string, [string, string][]][] = [
+  ["files", [["atime", "TIMESTAMPTZ"], ["ctime", "TIMESTAMPTZ"]]],
+  ["events", [
+    ["log.level", "VARCHAR"], ["process.pid", "INTEGER"], ["log.origin.file.name", "VARCHAR"], ["log.origin.file.line", "INTEGER"],
+    ["host.hostname", "VARCHAR"], ["process.name", "VARCHAR"], ["event.action", "VARCHAR"], ["event.outcome", "VARCHAR"],
+    ["package.name", "VARCHAR"], ["package.version", "VARCHAR"], ["package.architecture", "VARCHAR"],
+    ["source.port", "INTEGER"], ["destination.ip", "VARCHAR"], ["destination.port", "INTEGER"], ["network.transport", "VARCHAR"], ["network.direction", "VARCHAR"], ["network.bytes", "BIGINT"], ["network.packets", "BIGINT"], ["rule.name", "VARCHAR"], ["cloud.project.id", "VARCHAR"], ["cloud.instance.id", "VARCHAR"], ["cloud.instance.name", "VARCHAR"], ["service.name", "VARCHAR"], ["error.message", "VARCHAR"], ["gcp.audit.resource_name", "VARCHAR"], ["gcp.bigquery.query", "VARCHAR"], ["gcp.bigquery.referenced_tables", "VARCHAR"], ["gcp.bigquery.destination_table", "VARCHAR"], ["gcp.bigquery.output_rows", "BIGINT"], ["gcp.bigquery.processed_bytes", "BIGINT"],
+    ["kubernetes.namespace", "VARCHAR"], ["kubernetes.pod.name", "VARCHAR"], ["kubernetes.container.name", "VARCHAR"], ["ir.url.base64", "VARCHAR"],
+    ["ir.attack.type", "VARCHAR"], ["ir.attack.rule", "VARCHAR"], ["ir.attacker", "VARCHAR"],
+  ]],
 ];
 
 const open = new Map<string, Promise<DuckDBInstance>>();
+const WAL_COMPACT_BYTES = 16 * 1024 * 1024;
 
-function openDb(file: string, ddl: string[]) {
+function walSize(file: string) {
+  try { return statSync(file + ".wal").size; } catch { return 0; }
+}
+
+function openDb(file: string, ddl: string[], migrations?: [string, [string, string][]][]) {
   let p = open.get(file);
   if (!p) {
     mkdirSync(path.dirname(file), { recursive: true });
+    const bigWal = walSize(file) > WAL_COMPACT_BYTES;
     p = (async () => {
       const inst = await DuckDBInstance.create(file);
       const c = await inst.connect();
-      for (const s of ddl) await c.run(s);
-      c.closeSync();
+      try {
+        for (const s of ddl) await c.run(s);
+        if (migrations) {
+          for (const [table, cols] of migrations) {
+            const have = new Set((await c.runAndReadAll(`SELECT name FROM pragma_table_info('${table}')`)).getRowObjectsJson().map((r) => String(r.name)));
+            for (const [col, type] of cols) {
+              if (!have.has(col)) await c.run(`ALTER TABLE ${table} ADD COLUMN "${col}" ${type}`);
+            }
+          }
+        }
+        // compact any large leftover WAL once on open so scans hit compressed columnar row groups
+        if (bigWal) await c.run("CHECKPOINT");
+      } finally {
+        c.closeSync();
+      }
       return inst;
     })();
     open.set(file, p);
@@ -69,19 +90,56 @@ function openDb(file: string, ddl: string[]) {
 }
 
 export const catalogDb = () => openDb(path.join(dataDir(), "catalog.duckdb"), CATALOG);
-export const incidentDb = (id: string) => openDb(path.join(dataDir(), "incidents", id, "incident.duckdb"), INCIDENT);
+export const incidentDb = (id: string) => openDb(path.join(dataDir(), "incidents", id, "incident.duckdb"), INCIDENT, INCIDENT_MIGRATIONS);
+
+export async function checkpoint(inst: DuckDBInstance) {
+  const c = await inst.connect();
+  try {
+    await c.run("CHECKPOINT");
+  } finally {
+    c.closeSync();
+  }
+}
+
+// per-incident in-memory cache for expensive read-only summaries (cleared on import/resolve/detect and closeDbs)
+const cache = new Map<string, Map<string, Promise<unknown>>>();
+export function incidentCache<T>(id: string, key: string, compute: () => Promise<T>): Promise<T> {
+  let m = cache.get(id);
+  if (!m) cache.set(id, m = new Map());
+  let p = m.get(key) as Promise<T> | undefined;
+  if (!p) {
+    p = compute().catch((e) => { m!.delete(key); throw e; });
+    m.set(key, p);
+  }
+  return p;
+}
+export function clearIncidentCache(id?: string) {
+  if (id === undefined) cache.clear(); else cache.delete(id);
+}
 
 export async function closeDbs() {
+  clearIncidentCache();
   for (const p of open.values()) (await p).closeSync();
   open.clear();
 }
 
+export class QueryAborted extends Error {
+  constructor() { super("query aborted"); }
+}
+
 /** one-shot query on a fresh connection; rows as JSON-safe objects (BIGINT -> string) */
-export async function rows<T = Record<string, any>>(inst: DuckDBInstance, sql: string, params?: any[]): Promise<T[]> {
+export async function rows<T = Record<string, any>>(inst: DuckDBInstance, sql: string, params?: any[], signal?: AbortSignal): Promise<T[]> {
+  if (signal?.aborted) throw new QueryAborted();
   const c = await inst.connect();
+  const onAbort = () => { try { c.interrupt(); } catch { /* connection already closing */ } };
+  signal?.addEventListener("abort", onAbort, { once: true });
   try {
     return (await c.runAndReadAll(sql, params)).getRowObjectsJson() as T[];
+  } catch (e) {
+    if (signal?.aborted) throw new QueryAborted();
+    throw e;
   } finally {
+    signal?.removeEventListener("abort", onAbort);
     c.closeSync();
   }
 }

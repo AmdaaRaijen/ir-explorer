@@ -1,7 +1,7 @@
 import type { ContextResult, FieldsResult, HistogramResult, SearchResult, TopResult } from "@ir/shared";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { Readable } from "node:stream";
-import { catalogDb, incidentDb, rows } from "./db.js";
+import { QueryAborted, catalogDb, incidentCache, incidentDb, rows } from "./db.js";
 import { bulkPair, validIndex } from "./export.js";
 import { ALIASES, FIELDS, KqlError, compileKql, parseIso, resolveField } from "./kql.js";
 
@@ -62,8 +62,15 @@ function filter(q: Q) {
   return { where: parts.join(" AND "), params };
 }
 
-const count = async (db: Awaited<ReturnType<typeof incidentDb>>, where: string, params: unknown[]) =>
-  Number((await rows(db, `SELECT count(*) AS n FROM events WHERE ${where}`, params as any[]))[0].n);
+const count = async (db: Awaited<ReturnType<typeof incidentDb>>, where: string, params: unknown[], signal?: AbortSignal) =>
+  Number((await rows(db, `SELECT count(*) AS n FROM events WHERE ${where}`, params as any[], signal))[0].n);
+
+/** aborts if the HTTP client disconnects before the reply finishes, so DuckDB interrupts abandoned queries */
+function reqSignal(reply: FastifyReply): AbortSignal {
+  const ac = new AbortController();
+  reply.raw.once("close", () => { if (!reply.raw.writableEnded) ac.abort(); });
+  return ac.signal;
+}
 
 const S = 1e3, M = 60 * S, H = 60 * M, D = 24 * H;
 export const STEPS: [string, number][] = [
@@ -92,6 +99,7 @@ async function attachCodePath(inc: Awaited<ReturnType<typeof incidentDb>>, list:
 export function registerDiscover(app: FastifyInstance) {
   app.register(async (s) => {
     s.setErrorHandler((err: Error, _req, reply) => {
+      if (err instanceof QueryAborted) { if (!reply.sent && !reply.raw.destroyed) reply.code(499).send(); return; }
       if (err instanceof KqlError || err instanceof Bad) return reply.code(400).send({ error: err.message, position: (err as Bad).position ?? null });
       return reply.send(err);
     });
@@ -106,26 +114,31 @@ export function registerDiscover(app: FastifyInstance) {
     // every field, with how many events of the index have a value in it (the sidebar shows only the filled ones, like a Kibana data view)
     s.get(`${P}/fields`, async (req: Req): Promise<FieldsResult> => {
       const f = filter({ index: req.query.index });
-      const [c] = await rows(await db(req), `SELECT ${COLS.map((n, i) => `count(${qc(n)}) AS c${i}`).join(", ")} FROM events WHERE ${f.where}`, f.params as any[]);
-      return {
-        fields: COLS.map((name, i) => ({
-          name, type: FIELDS[name], count: Number(c[`c${i}`]),
-          aliases: Object.entries(ALIASES).filter(([, a]) => a === name).map(([a]) => a),
-        })),
-      };
+      return incidentCache(req.params.id, `fields:${req.query.index ?? ""}`, async () => {
+        const [c] = await rows(await db(req), `SELECT ${COLS.map((n, i) => `count(${qc(n)}) AS c${i}`).join(", ")} FROM events WHERE ${f.where}`, f.params as any[]);
+        return {
+          fields: COLS.map((name, i) => ({
+            name, type: FIELDS[name], count: Number(c[`c${i}`]),
+            aliases: Object.entries(ALIASES).filter(([, a]) => a === name).map(([a]) => a),
+          })),
+        };
+      });
     });
 
     // the "indices" to pick from: every event.dataset with its count
-    s.get(`${P}/indices`, async (req: Req) => ({
-      indices: (await rows(await db(req), `SELECT "event.dataset" AS name, count(*) AS count FROM events WHERE "event.dataset" IS NOT NULL GROUP BY 1 ORDER BY 1`))
-        .map((r) => ({ name: r.name as string, count: Number(r.count) })),
-    }));
+    s.get(`${P}/indices`, async (req: Req) =>
+      incidentCache(req.params.id, "indices", async () => ({
+        indices: (await rows(await db(req), `SELECT "event.dataset" AS name, count(*) AS count FROM events WHERE "event.dataset" IS NOT NULL GROUP BY 1 ORDER BY 1`))
+          .map((r) => ({ name: r.name as string, count: Number(r.count) })),
+      })));
 
     // of the index and host: the default range and the presets count back from the latest event the analyst is looking at
     s.get(`${P}/range`, async (req: Req) => {
       const f = filter({ index: req.query.index, host: req.query.host });
-      const [r] = await rows(await db(req), `SELECT strftime(min("@timestamp") AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS min, strftime(max("@timestamp") AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS max FROM events WHERE ${f.where}`, f.params as any[]);
-      return r;
+      return incidentCache(req.params.id, `range:${req.query.index ?? ""}\0${req.query.host ?? ""}`, async () => {
+        const [r] = await rows(await db(req), `SELECT strftime(min("@timestamp") AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS min, strftime(max("@timestamp") AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS max FROM events WHERE ${f.where}`, f.params as any[]);
+        return r;
+      });
     });
 
     // Elasticsearch _bulk body (NDJSON, nested ECS) of the events matching q/from/to/host, streamed; send it with
@@ -152,7 +165,7 @@ export function registerDiscover(app: FastifyInstance) {
         .send(Readable.from(body()));
     });
 
-    s.get(`${P}/search`, async (req: Req): Promise<SearchResult> => {
+    s.get(`${P}/search`, async (req: Req, reply): Promise<SearchResult> => {
       const q = req.query;
       const limit = num(q.limit, 100, 1, 500);
       const f = filter(q);
@@ -177,26 +190,35 @@ export function registerDiscover(app: FastifyInstance) {
           params.push(cur.t, cur.t, cur.id);
         }
       }
+      const sig = reqSignal(reply);
       const inc = await db(req);
-      const got = await rows<Record<string, any>>(
-        inc, `SELECT ${SELECT_ALL} FROM events WHERE ${where} ORDER BY "@timestamp" ${asc ? "ASC" : "DESC"} NULLS LAST, id LIMIT ${limit + 1}`, params as any[]);
+      const dir = asc ? "ASC" : "DESC";
+      // late materialization: sort only (@timestamp, id, rowid) across the table, then fetch the 62 columns for the winning rows
+      const [got, total] = await Promise.all([
+        rows<Record<string, any>>(
+          inc,
+          `SELECT ${SELECT_ALL} FROM events WHERE rowid IN (SELECT rowid FROM events WHERE ${where} ORDER BY "@timestamp" ${dir} NULLS LAST, id LIMIT ${limit + 1}) ORDER BY "@timestamp" ${dir} NULLS LAST, id`,
+          params as any[], sig),
+        // shortcut: total is only computed for the first page (a second full scan per page is wasteful); the client keeps it
+        q.after ? Promise.resolve(null) : count(inc, f.where, f.params, sig),
+      ]);
       const page = got.slice(0, limit);
       await attachCodePath(inc, page);
       const last = page[page.length - 1];
       return {
         rows: page,
-        // shortcut: total is only computed for the first page (a second full scan per page is wasteful); the client keeps it
-        total: q.after ? null : await count(inc, f.where, f.params),
+        total,
         next: got.length > limit ? Buffer.from(JSON.stringify({ t: last["@timestamp"], id: last.id })).toString("base64url") : null,
       };
     });
 
-    s.get(`${P}/histogram`, async (req: Req): Promise<HistogramResult> => {
+    s.get(`${P}/histogram`, async (req: Req, reply): Promise<HistogramResult> => {
       const f = filter(req.query);
+      const sig = reqSignal(reply);
       const inc = await db(req);
       const [b] = await rows(inc,
         `SELECT CAST(epoch_ms(min("@timestamp")) AS DOUBLE) AS lo, CAST(epoch_ms(max("@timestamp")) AS DOUBLE) AS hi, count(*) FILTER (WHERE "@timestamp" IS NULL) AS missing FROM events WHERE ${f.where}`,
-        f.params as any[]);
+        f.params as any[], sig);
       const missing = Number(b.missing);
       if (b.lo === null) return { interval: null, intervalMs: null, buckets: [], missing };
       const from = req.query.from ? Date.parse(parseIso(req.query.from)!) : b.lo;
@@ -205,22 +227,26 @@ export function registerDiscover(app: FastifyInstance) {
       const [interval, step] = pickStep(lo, hi);
       const got = await rows(inc,
         `SELECT CAST(floor(CAST(epoch_ms("@timestamp") AS DOUBLE) / ${step}) AS DOUBLE) AS k, count(*) AS c FROM events WHERE ${f.where} AND "@timestamp" IS NOT NULL GROUP BY 1`,
-        f.params as any[]);
+        f.params as any[], sig);
       const byK = new Map(got.map((r) => [Number(r.k), Number(r.c)]));
       const buckets = [];
       for (let k = Math.floor(lo / step); k <= Math.floor(hi / step); k++) buckets.push({ t: new Date(k * step).toISOString(), count: byK.get(k) ?? 0 });
       return { interval, intervalMs: step, buckets, missing };
     });
 
-    s.get(`${P}/top`, async (req: Req): Promise<TopResult> => {
+    s.get(`${P}/top`, async (req: Req, reply): Promise<TopResult> => {
       const field = resolveField(req.query.field ?? "");
       if (!field) throw new Bad(`unknown field "${req.query.field ?? ""}"`);
       const f = filter(req.query);
+      const sig = reqSignal(reply);
       const inc = await db(req);
-      const vals = await rows(inc,
-        `SELECT CAST(${qc(field)} AS VARCHAR) AS value, count(*) AS count FROM events WHERE ${f.where} AND ${qc(field)} IS NOT NULL GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 10`,
-        f.params as any[]);
-      return { field, total: await count(inc, f.where, f.params), values: vals.map((v) => ({ value: v.value, count: Number(v.count) })) };
+      const [vals, total] = await Promise.all([
+        rows(inc,
+          `SELECT CAST(${qc(field)} AS VARCHAR) AS value, count(*) AS count FROM events WHERE ${f.where} AND ${qc(field)} IS NOT NULL GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 10`,
+          f.params as any[], sig),
+        count(inc, f.where, f.params, sig),
+      ]);
+      return { field, total, values: vals.map((v) => ({ value: v.value, count: Number(v.count) })) };
     });
 
     // optional ?file=<file_id>&line=<line_no> (Discover rows carry both): still the same id, but DuckDB skips row groups by their

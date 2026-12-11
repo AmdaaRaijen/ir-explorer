@@ -26,6 +26,7 @@ export default function IncidentPage() {
   const [down, setDown] = useState(false);
   const attackerRef = useRef({ q: "", page: 1 });
   attackerRef.current = { q: attackerQ, page: attackerPage };
+  const attInit = useRef("");
   const loadAttackers = useCallback(async (q: string, page: number) => {
     const qs = new URLSearchParams({ page: String(page), limit: "10" });
     if (q.trim()) qs.set("q", q.trim());
@@ -34,25 +35,35 @@ export default function IncidentPage() {
   }, [id]);
   const load = useCallback(async () => {
     const { q, page } = attackerRef.current;
-    const [a, b, c] = await Promise.all([
-      api<IncidentDetail>(`/api/incidents/${id}`),
-      api<Job[]>(`/api/incidents/${id}/jobs`),
-      api<VhostRow[]>(`/api/incidents/${id}/vhosts`),
+    // render each section as soon as its own endpoint resolves instead of blocking the page on the slowest one
+    await Promise.all([
+      api<IncidentDetail>(`/api/incidents/${id}`).then((a) => {
+        setDown(!a.ok && !!a.err.down);
+        if (a.ok) setInc(a.data);
+      }),
+      api<Job[]>(`/api/incidents/${id}/jobs`).then((b) => { if (b.ok) setJobs(b.data); }),
+      api<VhostRow[]>(`/api/incidents/${id}/vhosts`).then((c) => { if (c.ok) setVhosts(c.data); }),
       loadAttackers(q, page),
     ]);
-    if (c.ok) setVhosts(c.data);
-    setDown(!a.ok && !!a.err.down);
-    if (a.ok) setInc(a.data);
-    if (b.ok) setJobs(b.data);
   }, [id, loadAttackers]);
+  useEffect(() => { void load(); }, [load]);
+  // only poll while a job is queued/running, chained after each load completes so slow responses never pile up
+  const hasActiveJob = jobs.some((j) => j.status === "queued" || j.status === "running");
   useEffect(() => {
-    load();
-    const t = setInterval(load, 2000); // polling is enough for v1
-    return () => clearInterval(t);
-  }, [load]);
+    if (!hasActiveJob) return;
+    let stop = false;
+    let t: ReturnType<typeof setTimeout>;
+    const tick = async () => {
+      await load();
+      if (!stop) t = setTimeout(tick, 2000);
+    };
+    t = setTimeout(tick, 2000);
+    return () => { stop = true; clearTimeout(t); };
+  }, [hasActiveJob, load]);
   useEffect(() => {
+    if (attInit.current !== id) { attInit.current = id; return; }
     loadAttackers(attackerQ, attackerPage);
-  }, [loadAttackers, attackerQ, attackerPage]);
+  }, [id, loadAttackers, attackerQ, attackerPage]);
 
   const attackerPages = Math.max(1, Math.ceil(attackers.total / attackers.limit));
   useEffect(() => {

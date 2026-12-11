@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { incidentDb, rows } from "../src/db.js";
+import { QueryAborted, incidentDb, rows } from "../src/db.js";
 import { STEPS, pickStep } from "../src/discover.js";
 import { ecsDoc, validIndex } from "../src/export.js";
 import { idle } from "../src/import.js";
@@ -328,6 +328,26 @@ describe("index patterns (Kibana-style, over event.dataset)", () => {
 
     for (const bad of ["Apache*", "a b", "a;drop", "a/b", "'", Array(12).fill("a").join(",")])
       expect((await app.inject({ url: "/api/incidents/idx/events/search", query: { index: bad } })).statusCode, bad).toBe(400);
+    await app.close();
+  });
+
+  it("cached summaries invalidate after a new import and aborted queries reject with QueryAborted", async () => {
+    const app = buildApp();
+    await app.inject({ method: "POST", url: "/api/incidents", payload: { name: "CacheCheck" } });
+    // prime caches before any import
+    expect((await app.inject({ url: "/api/incidents/cachecheck/events/indices" })).json().indices).toEqual([]);
+    expect((await app.inject({ url: "/api/incidents/cachecheck/events/fields" })).json().fields.find((f: any) => f.name === "source.ip").count).toBe(0);
+    expect((await app.inject({ url: "/api/incidents/cachecheck" })).json().hosts).toEqual([]);
+
+    await app.inject({ method: "POST", url: "/api/incidents/cachecheck/import", payload: { path: FIXTURE } });
+    await idle("cachecheck");
+    expect((await app.inject({ url: "/api/incidents/cachecheck/events/indices" })).json().indices.length).toBeGreaterThan(0);
+    expect((await app.inject({ url: "/api/incidents/cachecheck/events/fields" })).json().fields.find((f: any) => f.name === "source.ip").count).toBeGreaterThan(0);
+    expect((await app.inject({ url: "/api/incidents/cachecheck" })).json().hosts[0].events).toBeGreaterThan(0);
+
+    const ac = new AbortController();
+    ac.abort();
+    await expect(rows(await incidentDb("cachecheck"), `SELECT count(*) FROM events`, undefined, ac.signal)).rejects.toBeInstanceOf(QueryAborted);
     await app.close();
   });
 });

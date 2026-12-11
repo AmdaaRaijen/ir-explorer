@@ -1,6 +1,6 @@
 import { percentDecode } from "@ir/shared";
 import path from "node:path";
-import { catalogDb, incidentDb, rows } from "./db.js";
+import { catalogDb, clearIncidentCache, incidentDb, rows } from "./db.js";
 import { readEvidence } from "./roots.js";
 import { addRoute, classTraits, matchLaravel, packageProviders, parseLaravelRoutes, parsePsr4, phpImports, val, type LaravelRoute } from "./laravel.js";
 import { parseNginx, parseVhosts, vhostForLog, type Vhost } from "./vhost.js";
@@ -493,6 +493,7 @@ export async function resolveIncident(incidentId: string, log: (s: string) => vo
   const inc = await incidentDb(incidentId);
   const hosts = await rows<{ id: string; hostname: string }>(cat, `SELECT id, hostname FROM hosts WHERE incident_id = $1 ORDER BY hostname`, [incidentId]);
   for (const h of hosts) await resolveHost(inc, h, log);
+  clearIncidentCache(incidentId);
 }
 
 async function resolveHost(inc: Awaited<ReturnType<typeof incidentDb>>, h: { id: string; hostname: string }, log: (s: string) => void) {

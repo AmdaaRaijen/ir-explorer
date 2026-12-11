@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import { catalogDb, closeDbs, incidentDb, rows } from "./db.js";
+import { catalogDb, closeDbs, incidentCache, incidentDb, rows } from "./db.js";
 import { registerDiscover } from "./discover.js";
 import { registerMcp } from "./mcp.js";
 import { configuredRoots, inImportRoots } from "./roots.js";
@@ -54,10 +54,9 @@ export function buildApp() {
   app.get("/api/incidents", async () => {
     const cat = await catalogDb();
     const list = await rows(cat, `SELECT i.*, (SELECT count(*) FROM hosts h WHERE h.incident_id = i.id) AS hosts FROM incidents i ORDER BY created_at DESC`);
-    // shortcut: one count(*) per incident db; cache the counts if the incident list gets long
     return Promise.all(list.map(async (i) => ({
       ...i, hosts: Number(i.hosts),
-      events: Number((await rows(await incidentDb(i.id), `SELECT count(*) AS n FROM events`))[0].n),
+      events: await incidentCache(i.id, "event-count", async () => Number((await rows(await incidentDb(i.id), `SELECT count(*) AS n FROM events`))[0].n)),
     })));
   });
 
@@ -65,20 +64,32 @@ export function buildApp() {
     const cat = await catalogDb();
     const inc = (await rows(cat, `SELECT * FROM incidents WHERE id = $1`, [req.params.id]))[0];
     if (!inc) return reply.code(404).send({ error: "not found" });
-    const hosts = await rows(cat, `SELECT * FROM hosts WHERE incident_id = $1 ORDER BY hostname`, [inc.id]);
-    const acquisitions = await rows(cat, `SELECT a.* FROM acquisitions a JOIN hosts h ON h.id = a.host_id WHERE h.incident_id = $1 ORDER BY a.source_path`, [inc.id]);
-    const inst = await incidentDb(inc.id);
-    const events = new Map((await rows(inst, `SELECT host_id AS k, count(*) AS n FROM events GROUP BY 1`)).map((r) => [r.k, Number(r.n)]));
-    const files = new Map((await rows(inst, `SELECT acquisition_id AS k, count(*) AS n FROM files GROUP BY 1`)).map((r) => [r.k, Number(r.n)]));
-    const access = new Map((await rows(inst, `SELECT host_id AS k, count(*) AS n FROM events WHERE "event.dataset" LIKE '%.access' GROUP BY 1`)).map((r) => [r.k, Number(r.n)]));
-    const vh = new Map((await rows(inst, `SELECT host_id AS k, count(*) AS n FROM vhosts GROUP BY 1`)).map((r) => [r.k, Number(r.n)]));
-    const fc = new Map((await rows(inst, `SELECT host_id AS k, count(*) FILTER (WHERE stored_path IS NOT NULL) AS c, count(*) FILTER (WHERE stored_path IS NULL) AS l FROM files WHERE type = 'f' GROUP BY 1`)).map((r) => [r.k, { c: Number(r.c), l: Number(r.l) }]));
+    const [hosts, acquisitions, stats] = await Promise.all([
+      rows(cat, `SELECT * FROM hosts WHERE incident_id = $1 ORDER BY hostname`, [inc.id]),
+      rows(cat, `SELECT a.* FROM acquisitions a JOIN hosts h ON h.id = a.host_id WHERE h.incident_id = $1 ORDER BY a.source_path`, [inc.id]),
+      incidentCache(inc.id, "detail-stats", async () => {
+        const inst = await incidentDb(inc.id);
+        const [evRows, fileRows, vhRows, fcRows] = await Promise.all([
+          rows(inst, `SELECT host_id AS k, count(*) AS n, count(*) FILTER (WHERE "event.dataset" LIKE '%.access') AS a FROM events GROUP BY 1`),
+          rows(inst, `SELECT acquisition_id AS k, count(*) AS n FROM files GROUP BY 1`),
+          rows(inst, `SELECT host_id AS k, count(*) AS n FROM vhosts GROUP BY 1`),
+          rows(inst, `SELECT host_id AS k, count(*) FILTER (WHERE stored_path IS NOT NULL) AS c, count(*) FILTER (WHERE stored_path IS NULL) AS l FROM files WHERE type = 'f' GROUP BY 1`),
+        ]);
+        return {
+          events: new Map(evRows.map((r) => [r.k, Number(r.n)])),
+          access: new Map(evRows.map((r) => [r.k, Number(r.a)])),
+          files: new Map(fileRows.map((r) => [r.k, Number(r.n)])),
+          vh: new Map(vhRows.map((r) => [r.k, Number(r.n)])),
+          fc: new Map(fcRows.map((r) => [r.k, { c: Number(r.c), l: Number(r.l) }])),
+        };
+      }),
+    ]);
     return {
       ...inc,
       // cheap per-host numbers for the acquisition checklist
-      health: Object.fromEntries(hosts.map((h) => [h.id, { access_events: access.get(h.id) ?? 0, vhosts: vh.get(h.id) ?? 0, files_with_content: fc.get(h.id)?.c ?? 0, files_listing_only: fc.get(h.id)?.l ?? 0 }])),
-      hosts: hosts.map((h) => ({ ...h, acquisitions: acquisitions.filter((a) => a.host_id === h.id).length, events: events.get(h.id) ?? 0 })),
-      acquisitions: acquisitions.map((a) => ({ ...a, files: files.get(a.id) ?? 0 })),
+      health: Object.fromEntries(hosts.map((h) => [h.id, { access_events: stats.access.get(h.id) ?? 0, vhosts: stats.vh.get(h.id) ?? 0, files_with_content: stats.fc.get(h.id)?.c ?? 0, files_listing_only: stats.fc.get(h.id)?.l ?? 0 }])),
+      hosts: hosts.map((h) => ({ ...h, acquisitions: acquisitions.filter((a) => a.host_id === h.id).length, events: stats.events.get(h.id) ?? 0 })),
+      acquisitions: acquisitions.map((a) => ({ ...a, files: stats.files.get(a.id) ?? 0 })),
     };
   });
 

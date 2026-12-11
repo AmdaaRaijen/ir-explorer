@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readdir, lstat, readFile, stat } from "node:fs/promises";
 import path from "node:path";
-import { catalogDb, hid, incidentDb, rows } from "./db.js";
+import { catalogDb, checkpoint, clearIncidentCache, hid, incidentDb, rows } from "./db.js";
 import { dedupeRotations, ingestAccessLog, isAccessLogPath } from "./access.js";
 import { ingestAppLog, isAppLogPath, isLaravelLogPath, laravelLogOffset } from "./applog.js";
 import { ingestAudit, isAuditPath } from "./audit.js";
@@ -341,6 +341,7 @@ export async function runImport(incidentId: string, jobId: string, root: string,
     let i = 0;
     for (const a of arts) {
       await importAcquisition(incidentId, a, log);
+      clearIncidentCache(incidentId);
       await upd("running", Math.round((++i / arts.length) * 90));
     }
     try {
@@ -353,6 +354,8 @@ export async function runImport(incidentId: string, jobId: string, root: string,
     } catch (e) {
       log(`detect failed: ${(e as Error).message ?? e}`);
     }
+    clearIncidentCache(incidentId);
+    await checkpoint(await incidentDb(incidentId)).catch(() => {});
     await upd("done", 100);
   } catch (e) {
     await upd("failed", 0, String((e as Error).message ?? e));
@@ -367,6 +370,8 @@ export async function runResolve(incidentId: string, jobId: string) {
     await resolveIncident(incidentId, log);
     await upd("running", 70);
     await detectIncident(incidentId, log);
+    clearIncidentCache(incidentId);
+    await checkpoint(await incidentDb(incidentId)).catch(() => {});
     await upd("done", 100);
   } catch (e) {
     await upd("failed", 0, String((e as Error).message ?? e));

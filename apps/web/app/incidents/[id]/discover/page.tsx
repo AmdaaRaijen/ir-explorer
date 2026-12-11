@@ -35,12 +35,19 @@ function Discover() {
   // all view state lives in the URL. router.replace is async: until a replace lands, `sp` is the old URL, so two quick changes
   // (All data, then Search) would each start from it and the second would drop the first. Build on the last requested URL instead.
   const pending = useRef<string | null>(null);
-  useEffect(() => { if (pending.current === sp.toString()) pending.current = null; }, [sp]);
+  useEffect(() => {
+    if (pending.current === sp.toString()) {
+      pending.current = null;
+      setBoot(true);
+    }
+  }, [sp]);
   const setParams = useCallback((patch: Record<string, string>) => {
     const p = new URLSearchParams(pending.current ?? sp.toString());
     for (const [k, v] of Object.entries(patch)) (v ? p.set(k, v) : p.delete(k));
-    pending.current = p.toString();
-    router.replace(`${pathname}?${p}`);
+    const next = p.toString();
+    if (next === sp.toString()) { pending.current = null; setBoot(true); return; }
+    pending.current = next;
+    router.replace(`${pathname}?${next}`);
   }, [sp, router, pathname]);
 
   const [draft, setDraft] = useState(q);
@@ -99,8 +106,9 @@ function Discover() {
       const max = r.ok && r.data.max ? Date.parse(r.data.max) : null;
       setLatest(max);
       // only when the user has not changed anything meanwhile (pending): the default must not overwrite their click
-      if (max !== null && days && pending.current === null) setParams({ from: new Date(max - days * DAY).toISOString(), to: new Date(max).toISOString() });
-      setBoot(true);
+      const applyDefault = max !== null && !!days && pending.current === null;
+      if (applyDefault) setParams({ from: new Date(max - days * DAY).toISOString(), to: new Date(max).toISOString() });
+      else setBoot(true); // wait for router.replace to commit the default range before firing search/histogram
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, index, host]);
