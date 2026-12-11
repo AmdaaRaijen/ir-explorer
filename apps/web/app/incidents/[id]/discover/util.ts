@@ -25,26 +25,35 @@ export function parseLocal(text: string, tz: string): string | undefined {
 const esc = (v: string) => v.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 
 const termOf = (field: string, value: string, negate: boolean) => `${negate ? "NOT " : ""}${field}:"${esc(value)}"`;
+const existsOf = (field: string, negate: boolean) => `${negate ? "NOT " : ""}${field}:*`;
 
-/** AND a `field:"value"` (or NOT field:"value") term onto an existing query */
-export function addTerm(q: string, field: string, value: string, negate: boolean): string {
-  const term = termOf(field, value, negate);
+function appendRaw(q: string, term: string): string {
   if (!q.trim()) return term;
   return `${/\bor\b/i.test(q) ? `(${q})` : q} AND ${term}`;
 }
 
-/** [NOT] field:"value" as an AND term of q: added when absent, removed when present (as one AND part, so the rest of q is kept as typed) */
-export function hasTerm(q: string, field: string, value: string, negate = false) {
-  return q.split(" AND ").includes(termOf(field, value, negate));
-}
-export function toggleTerm(q: string, field: string, value: string, negate = false): string {
-  const term = termOf(field, value, negate);
+function toggleRaw(q: string, term: string, other: string): string {
   const parts = q.split(" AND ");
   if (parts.includes(term)) return parts.filter((p) => p !== term).join(" AND ");
-  // filter for and filter out of the same value would match nothing: the new one replaces the other
-  const other = termOf(field, value, !negate);
-  return addTerm(parts.filter((p) => p !== other).join(" AND "), field, value, negate);
+  // filter for and filter out of the same target would match nothing: the new one replaces the other
+  return appendRaw(parts.filter((p) => p !== other).join(" AND "), term);
 }
+
+/** AND a `field:"value"` (or NOT field:"value") term onto an existing query */
+export const addTerm = (q: string, field: string, value: string, negate: boolean): string =>
+  appendRaw(q, termOf(field, value, negate));
+
+/** [NOT] field:"value" as an AND term of q: added when absent, removed when present (as one AND part, so the rest of q is kept as typed) */
+export const hasTerm = (q: string, field: string, value: string, negate = false) =>
+  q.split(" AND ").includes(termOf(field, value, negate));
+export const toggleTerm = (q: string, field: string, value: string, negate = false): string =>
+  toggleRaw(q, termOf(field, value, negate), termOf(field, value, !negate));
+
+/** [NOT] field:* (field exists / does not exist) as an AND term of q */
+export const hasExists = (q: string, field: string, negate = false) =>
+  q.split(" AND ").includes(existsOf(field, negate));
+export const toggleExists = (q: string, field: string, negate = false): string =>
+  toggleRaw(q, existsOf(field, negate), existsOf(field, !negate));
 
 /** fixed widths for narrow columns; others share the rest */
 export const COL_WIDTH: Record<string, number> = {

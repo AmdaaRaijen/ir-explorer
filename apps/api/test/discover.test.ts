@@ -57,6 +57,8 @@ describe("discover endpoints", () => {
     expect(r.body.rows.every((x: any) => x["http.response.status_code"] === 404)).toBe(true);
     expect((await get("search", { q: "status >= 400 AND method:get" })).body.total).toBe(allLines.filter((l) => /"GET [^"]*" (4|5)\d\d /.test(l)).length);
     expect((await get("search", { q: "NOT status:404" })).body.total).toBe(N - want404); // NULL status (unparsed) rows are included
+    expect((await get("search", { q: "status:*" })).body.total).toBe(PARSED);
+    expect((await get("search", { q: "NOT status:*" })).body.total).toBe(N - PARSED);
     expect((await get("search", { q: "shell.php" })).body.total).toBe(allLines.filter((l) => l.toLowerCase().includes("shell.php")).length);
     expect((await get("search", { q: `url:"/search.php?q=red shoes&page=2"` })).body.total).toBeGreaterThan(0); // url.decoded has plus-as-space
     expect((await get("search", { q: "" })).body.total).toBe(N);

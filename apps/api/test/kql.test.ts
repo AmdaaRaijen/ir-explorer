@@ -28,7 +28,10 @@ describe("kql basics", () => {
     expect(c(`url:"/a b*c"`).params).toEqual(["/a b*c"]);
   });
 
-  it("field:* is IS NOT NULL", () => expect(c("user.name:*").where).toBe(`("user.name" IS NOT NULL)`));
+  it("field:* is IS NOT NULL and NOT field:* negates it", () => {
+    expect(c("user.name:*").where).toBe(`("user.name" IS NOT NULL)`);
+    expect(c("NOT user.name:*").where).toBe(`(NOT ("user.name" IS NOT NULL))`);
+  });
 
   it("wildcards become ILIKE with % and _ escaped", () => {
     const r = c("message:*50%_x*");

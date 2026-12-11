@@ -9,7 +9,7 @@ import CodeLink from "./CodeLink";
 import EventDetail from "./Detail";
 import Histogram from "./Histogram";
 import { defaultCols, indexSuggestions, matchIndex } from "@ir/shared";
-import { COL_WIDTH, TZS, addTerm, fmtTime, hasTerm, isInternal, parseLocal, statusClass, toggleTerm, tzName } from "./util";
+import { COL_WIDTH, TZS, addTerm, fmtTime, hasExists, hasTerm, isInternal, parseLocal, statusClass, toggleExists, toggleTerm, tzName } from "./util";
 
 const DAY = 86_400_000;
 const PRESETS = [["24h", "Last 24h", 1], ["7d", "Last 7d", 7], ["30d", "Last 30d", 30]] as const;
@@ -65,7 +65,7 @@ function Discover() {
   const [total, setTotal] = useState<number | null>(null);
   const [next, setNext] = useState<string | null>(null);
   const [hist, setHist] = useState<HistogramResult | null>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number; field: string; value: string } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; field: string; value: string | null } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!menu) return;
@@ -269,6 +269,18 @@ function Discover() {
         </div>
         {topField === f.name && (
           <div className="vals">
+            <div className="ex">
+              {([false, true] as const).map((neg) => {
+                const on = hasExists(q, f.name, neg);
+                return (
+                  <button key={String(neg)} type="button" className={`btn sm${on ? " active" : " ghost"}`} aria-pressed={on}
+                    title={neg ? `NOT ${f.name}:*` : `${f.name}:*`}
+                    onClick={() => setParams({ q: toggleExists(q, f.name, neg) })}>
+                    <Icon name={neg ? "minus" : "filter"} size={11} />{neg ? "Not exists" : "Exists"}
+                  </button>
+                );
+              })}
+            </div>
             {!top || top.field !== f.name ? <Skeleton rows={3} /> : top.values.length === 0 ? <small>no values</small> : (
               <>
                 <div className="total">Top {top.values.length} of {top.total.toLocaleString("en-US")} events</div>
@@ -288,14 +300,15 @@ function Discover() {
     );
   };
 
-  // right-click on a cell: filter for / out its value. Selected text keeps the browser menu (copy).
+  // right-click on a cell: filter for/out its value (when present) and field exists / does not exist. Selected text keeps the browser menu (copy).
   const cellMenu = (e: React.MouseEvent, r: EventRow) => {
     const td = (e.target as HTMLElement).closest("td");
     const field = td && td.cellIndex > 0 ? cols[td.cellIndex - 1] : undefined;
-    const v = field ? r[field] : null;
-    if (!field || v === null || v === undefined || v === "" || window.getSelection()?.toString()) return;
+    if (!field || window.getSelection()?.toString()) return;
+    const v = r[field];
+    const empty = v === null || v === undefined || v === "";
     e.preventDefault();
-    setMenu({ x: e.clientX, y: e.clientY, field, value: String(v) });
+    setMenu({ x: e.clientX, y: e.clientY, field, value: empty ? null : String(v) });
   };
 
   // every value is from a log and hostile: React text nodes only
@@ -445,14 +458,29 @@ function Discover() {
           )}
           {next && <p style={{ textAlign: "center" }}><button className="btn" onClick={loadMore}>Load more</button></p>}
           {menu && (
-            <div ref={menuRef} className="ctxmenu" role="menu" aria-label={`${menu.field} value`}
-              style={{ left: Math.min(menu.x, window.innerWidth - 260), top: Math.min(menu.y, window.innerHeight - 100) }}>
-              <div className="h" title={`${menu.field}: ${menu.value}`}>{menu.field}: {menu.value}</div>
+            <div ref={menuRef} className="ctxmenu" role="menu" aria-label={`${menu.field} filter`}
+              style={{ left: Math.min(menu.x, window.innerWidth - 260), top: Math.min(menu.y, window.innerHeight - (menu.value !== null ? 168 : 104)) }}>
+              <div className="h" title={menu.value !== null ? `${menu.field}: ${menu.value}` : `${menu.field} (empty)`}>
+                {menu.value !== null ? `${menu.field}: ${menu.value}` : `${menu.field} (empty)`}
+              </div>
+              {menu.value !== null && (
+                <>
+                  {[false, true].map((neg) => {
+                    const on = hasTerm(q, menu.field, menu.value!, neg);
+                    return (
+                      <button key={`v-${neg}`} type="button" role="menuitem" className="btn sm ghost" onClick={() => { setParams({ q: toggleTerm(q, menu.field, menu.value!, neg) }); setMenu(null); }}>
+                        <Icon name={neg ? "minus" : "filter"} size={12} />{neg ? (on ? "Remove exclusion" : "Filter out value") : (on ? "Remove filter" : "Filter for value")}
+                      </button>
+                    );
+                  })}
+                  <div className="sep" role="separator" />
+                </>
+              )}
               {[false, true].map((neg) => {
-                const on = hasTerm(q, menu.field, menu.value, neg);
+                const on = hasExists(q, menu.field, neg);
                 return (
-                  <button key={String(neg)} type="button" role="menuitem" className="btn sm ghost" onClick={() => { setParams({ q: toggleTerm(q, menu.field, menu.value, neg) }); setMenu(null); }}>
-                    <Icon name={neg ? "minus" : "filter"} size={12} />{neg ? (on ? "Remove exclusion" : "Filter out value") : (on ? "Remove filter" : "Filter for value")}
+                  <button key={`e-${neg}`} type="button" role="menuitem" className="btn sm ghost" onClick={() => { setParams({ q: toggleExists(q, menu.field, neg) }); setMenu(null); }}>
+                    <Icon name={neg ? "minus" : "filter"} size={12} />{neg ? (on ? "Remove not-exists filter" : "Field does not exist") : (on ? "Remove exists filter" : "Field exists")}
                   </button>
                 );
               })}

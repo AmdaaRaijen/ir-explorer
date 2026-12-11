@@ -224,6 +224,8 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .ty.num { color: var(--info); background: var(--info-bg); border-color: transparent; }
 .ty.time { color: var(--ok); background: var(--ok-bg); border-color: transparent; }
 .vals { margin: 2px 0 8px 22px; padding-left: 8px; border-left: 1px solid var(--border); }
+.vals .ex { display: flex; gap: 4px; margin: 2px 0 6px; }
+.vals .ex .btn { font-size: 11px; padding: 1px 6px; min-height: 22px; }
 .vals .total { font-size: 11px; color: var(--muted); margin: 2px 0 4px; }
 /* --p = share of this value; drawn as a bar behind the row */
 .val { position: relative; display: flex; align-items: center; gap: 4px; font-family: var(--mono); font-size: 12px; padding: 2px 4px; border-radius: 3px; background: linear-gradient(90deg, var(--accent-tint) var(--p, 0%), transparent var(--p, 0%)); margin-bottom: 2px; }
@@ -286,6 +288,7 @@ table.dt tr.ev:hover td.ts, table.dt tr.ev[aria-expanded="true"] td.ts { color: 
 .ctxmenu { position: fixed; z-index: 50; min-width: 200px; max-width: 360px; padding: 4px; display: flex; flex-direction: column; gap: 1px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow); animation: reveal 120ms var(--ease); }
 .ctxmenu .h { font: 11.5px var(--mono); color: var(--muted); padding: 3px 8px 6px; margin-bottom: 3px; border-bottom: 1px solid var(--border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ctxmenu .btn { justify-content: flex-start; color: var(--text); min-height: 26px; }
+.ctxmenu .sep { height: 1px; background: var(--border); margin: 3px 4px; }
 .kv .cp { justify-self: end; }
 .kv .acts .icon[aria-pressed="true"] { color: var(--accent); }
 .ctx { font: 12px/1.6 var(--mono); max-height: 320px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); }
