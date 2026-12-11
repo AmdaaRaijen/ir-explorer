@@ -90,7 +90,7 @@ export default function Acquisition({ inc }: { inc: IncidentDetail }) {
       <h2>Step by step</h2>
       <ol className="steps">
         <li>Download the script here, on your workstation, check its sha256 against the one shown under <b>View the script</b>, and copy it to the server with <code>scp</code>. Do not download it from the compromised host to the IR server.</li>
-        <li>Run it as root, with an output folder on a disk that has enough free space: <code>bash ir-acquire.sh /mnt/usb/ir-acq</code>. Volatile state is collected first, then the files. Optional parts that are missing on this server are skipped.</li>
+        <li>Run it as root, with an output folder on a disk that has enough free space: <code>bash ir-acquire.sh /mnt/usb/ir-acq</code>. Add every application dir outside <code>/var/www</code> that triage found, and its log dir, after the output folder: <code>bash ir-acquire.sh /mnt/usb/ir-acq /home/nodeapp/app /home/nodeapp/.pm2/logs</code>. Volatile state is collected first, then the files; right after the volatile step the script warns about a listening process that runs from a dir it will not collect. Optional parts that are missing on this server are skipped.</li>
         <li>Note the archive path, size and sha256 that the script prints at the end.</li>
         <li>Copy the <code>.tar.gz</code> and its <code>.sha256</code> file off the server, and verify the hash on the receiving side (<code>sha256sum -c</code>).</li>
         <li>Import: use <b>Upload archive</b> below, or extract the archive on the IR server yourself and use <b>Server path</b> (one <code>&lt;HOST&gt;_&lt;TS&gt;_&lt;kind&gt;</code> folder per artifact; the folder must be inside <code>IR_IMPORT_ROOTS</code>).</li>

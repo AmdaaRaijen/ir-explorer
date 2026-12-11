@@ -145,6 +145,18 @@ describe("generic /var/log parser", () => {
     expect(ev[12]).toMatchObject({ ts: "2026-03-01T00:00:09.000000", ds: "other.misc" }); // webmin.log, host local
   });
 
+  it("a Node.js stack frame is the origin file and line (app under systemd writing to /var/log/<app>/)", async () => {
+    const lines = [
+      "2026-12-03T08:32:09.010Z GET /api/v1/crash TypeError: x",
+      "    at /var/www/nodeapp/routes/api.js:21:25",
+      "    at Layer.handle [as handle_request] (/var/www/nodeapp/node_modules/express/lib/router/layer.js:95:5)",
+    ];
+    const { ev } = await other(lines.join("\n"), "/var/log/nodeapp/error.log");
+    expect(ev.map((e) => e.ds)).toEqual(["other.nodeapp_error", "other.nodeapp_error.unparsed", "other.nodeapp_error.unparsed"]);
+    const o = await rows<any>(await incidentDb("t"), `SELECT "log.origin.file.name" AS f, "log.origin.file.line" AS l FROM events WHERE "event.dataset" LIKE 'other.nodeapp_error%' ORDER BY line_no`);
+    expect(o.map((e) => [e.f, e.l])).toEqual([[null, null], ["/var/www/nodeapp/routes/api.js", 21], ["/var/www/nodeapp/node_modules/express/lib/router/layer.js", 95]]);
+  });
+
   it("dataset per file family", () => {
     expect(otherDataset("/var/log/ntp.log")).toBe("other.ntp");
     expect(otherDataset("/var/log/tuned/tuned.log")).toBe("other.tuned");

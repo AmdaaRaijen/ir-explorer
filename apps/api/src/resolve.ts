@@ -72,10 +72,49 @@ export function ciFolder(php: string, name: "system_path" | "application_folder"
   return v.startsWith("/") ? [posix.normalize(v).replace(/\/$/, "")] : bases.map((b) => posix.join(b, v).replace(/\/$/, ""));
 }
 
+/** a PHP callback value: [$this, 'm'] / array( Foo::class, 'm' ) -> m, 'fn' / 'Foo::m' -> fn / m; null = a closure or unknown */
+const phpCallback = (s: string) =>
+  /^\s*(?:array\s*\(|\[)\s*(?:\$this|__CLASS__|(?:self|static|[\w\\]+)::class|['"][\w\\]+['"])\s*,\s*['"](\w+)['"]/.exec(s)?.[1] ??
+  /^\s*['"](?:[\w\\]+::)?(\w+)['"]/.exec(s)?.[1] ?? null;
+
+const PHP_TERM = /\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\$]|\\.)*)"|(?:self|static|[A-Za-z_\\][\w\\]*)::([A-Za-z_]\w*)|\$this->(\w+)|\$(\w+))\s*/y;
+// `= 'literal'` or `= "literal"` (no interpolation) after a name
+const PHP_LIT = String.raw`\s*=\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\$]|\\.)*)")`;
+const unquote = (m: RegExpExecArray | null | undefined) => (m ? (m[1] ?? m[2]).replace(/\\(['"\\])/g, "$1") : null);
+
+/**
+ * The PHP string expression at `pos` in `src`: literals, class constants, properties and variables joined with `.`, the names looked up
+ * as literal assignments in the same file (`php`; a variable: its last assignment before `at`). value null = something not resolvable.
+ */
+export function phpStringAt(src: string, pos: number, php: string, at: number): { value: string | null; end: number } {
+  let value: string | null = "";
+  for (;;) {
+    PHP_TERM.lastIndex = pos;
+    const m = PHP_TERM.exec(src);
+    if (!m) return { value: null, end: pos };
+    pos = PHP_TERM.lastIndex;
+    let v: string | null;
+    if (m[1] !== undefined || m[2] !== undefined) v = unquote(m);
+    else if (m[3]) v = unquote(new RegExp(`\\bconst\\s+(?:\\w+\\s+)?${m[3]}${PHP_LIT}`).exec(php));
+    else if (m[4]) v = unquote(new RegExp(`(?:(?:public|protected|private|var|static)\\s+(?:static\\s+)?(?:\\??\\w+\\s+)?\\$|\\$this->)${m[4]}${PHP_LIT}`).exec(php));
+    else v = unquote([...php.slice(0, at).matchAll(new RegExp(`\\$${m[5]}${PHP_LIT}\\s*;`, "g"))].pop());
+    value = value !== null && v !== null ? value + v : null;
+    if (src[pos] !== ".") return { value, end: pos };
+    pos++;
+  }
+}
+
+const REST_VERBS: Record<string, string[]> = { READABLE: ["GET"], CREATABLE: ["POST"], EDITABLE: ["POST", "PUT", "PATCH"], DELETABLE: ["DELETE"] };
+/** 'methods' => 'GET' | 'GET, POST' | array('GET', 'POST') | WP_REST_Server::READABLE ...; null = any (ALLMETHODS, unknown) */
+const restVerbs = (s: string) => {
+  const v = (s.match(/\b(?:GET|POST|PUT|PATCH|DELETE|READABLE|CREATABLE|EDITABLE|DELETABLE)\b/g) ?? []).flatMap((w) => REST_VERBS[w] ?? [w]);
+  return v.length ? v : null;
+};
+
 interface Ci { app: string; root: string }
 type LaravelEntry = LaravelRoute & { ref: FileRef; uses: Map<string, string>; fileNs: string | null };
 interface Hit { ref: FileRef; line: number; symbol: string }
-interface WpHooks { ajax: Map<string, Hit>; rest: { rx: RegExp; hit: Hit }[] }
+interface WpHooks { ajax: Map<string, Hit>; rest: { rx: RegExp; eps: { verbs: string[] | null; hit: Hit }[] }[] }
 
 export class Resolver {
   private lines = new Map<string, string[] | null>();
@@ -308,8 +347,11 @@ export class Resolver {
   }
 
   /**
-   * wp_ajax_* and register_rest_route registrations under wp-content, scanned once per WordPress root.
-   * shortcut: a namespace or route held in a variable ($this->namespace, i.e. most of core's /wp/v2) is not matched; those requests fall back to guess index.php.
+   * wp_ajax_* and register_rest_route registrations under wp-content, scanned once per WordPress root. A route's namespace and path may
+   * span lines and be built from literals, class constants, properties and variables of the same file (phpStringAt); each endpoint of
+   * a route keeps its 'methods' so a request picks the callback for its verb.
+   * shortcut: a name defined in another file (a parent class's $namespace) is not followed, and core's /wp/v2 (wp-includes) is not
+   * scanned; those requests fall back to guess index.php.
    */
   private async wpHooks(root: string): Promise<WpHooks> {
     let h = this.wp.get(root);
@@ -322,29 +364,51 @@ export class Resolver {
       if (!php || (!php.includes("wp_ajax_") && !php.includes("register_rest_route"))) continue;
       const ls = php.split(/\r?\n/);
       for (let i = 0; i < ls.length; i++) {
-        const cb = (s: string) => /(?:\$this|__CLASS__|['"][\w\\]+['"])\s*,\s*['"](\w+)['"]/.exec(s)?.[1] ?? /^\s*['"](\w+)['"]/.exec(s)?.[1] ?? null;
         const a = /add_action\s*\(\s*['"]wp_ajax_(?:nopriv_)?([\w-]+)['"]\s*,(.*)$/.exec(ls[i]);
         if (a && !h.ajax.has(a[1])) {
-          const name = cb(a[2]);
+          const name = phpCallback(a[2]);
           h.ajax.set(a[1], { ref, line: await this.defLine(ref, name, i + 1), symbol: name ?? `wp_ajax_${a[1]}` });
         }
-        const r = /register_rest_route\s*\(\s*['"]([^'"]{1,100})['"]\s*,\s*['"]([^'"]{1,200})['"]/.exec(ls[i]);
-        if (r) {
-          const ns = r[1].replace(/^\/+|\/+$/g, "");
-          const route = "/" + r[2].replace(/^\/+/, "");
-          const c = /['"]callback['"]\s*=>(.*)$/.exec(ls.slice(i, i + 12).join(" "));
-          const name = c ? cb(c[1].replace(/^\s*(?:array\(|\[)\s*/, "")) : null;
-          let rx: RegExp;
-          try { rx = new RegExp(`^/${ns}${route.replace(/\(\?P</g, "(?<")}/?$`); } catch { continue; }
-          h.rest.push({ rx, hit: { ref, line: await this.defLine(ref, name, i + 1), symbol: name ?? `${ns}${route}` } });
+      }
+      const lineAt = (off: number) => php.slice(0, off).split("\n").length;
+      const calls = [...php.matchAll(/\bregister_rest_route\s*\(/g)].map((m) => [m.index!, m.index! + m[0].length]);
+      for (const [k, [start, args]] of calls.entries()) {
+        const ns = phpStringAt(php, args, php, start);
+        if (ns.value === null || php[ns.end] !== ",") continue;
+        const rt = phpStringAt(php, ns.end + 1, php, start);
+        if (rt.value === null || ns.value.length > 100 || rt.value.length > 200) continue;
+        const nsv = ns.value.replace(/^\/+|\/+$/g, "");
+        const route = "/" + rt.value.replace(/^\/+/, "");
+        let rx: RegExp;
+        try { rx = new RegExp(`^/${nsv}${route.replace(/\(\?P</g, "(?<")}/?$`); } catch { continue; }
+        // the rest of this call: up to the next register_rest_route in the file
+        const end = Math.min(calls[k + 1]?.[0] ?? php.length, rt.end + 8000);
+        const body = php.slice(rt.end, end);
+        // each key's value: the rest of its line up to the next `=>` (both keys may share a line)
+        const keys = [...body.matchAll(/['"](callback|methods)['"]\s*=>/g)].map((m) => {
+          const from = m.index! + m[0].length;
+          return { key: m[1], at: m.index!, val: body.slice(from, (body.indexOf("\n", from) + 1 || body.length + 1) - 1).split("=>")[0] };
+        });
+        const eps: WpHooks["rest"][number]["eps"] = [];
+        for (const [j, c] of keys.entries()) {
+          if (c.key !== "callback") continue;
+          // its 'methods': the one since the previous callback, else the next one before the next callback
+          const prev = keys.slice(0, j).reverse().find((x) => x.key === "callback" || x.key === "methods");
+          const next = keys.slice(j + 1).find((x) => x.key === "callback" || x.key === "methods");
+          const m = prev?.key === "methods" ? prev : next?.key === "methods" ? next : undefined;
+          const name = phpCallback(c.val);
+          const line = lineAt(rt.end + c.at);
+          eps.push({ verbs: m ? restVerbs(m.val) : null, hit: { ref, line: await this.defLine(ref, name, line), symbol: name ?? `${nsv}${route}` } });
         }
+        if (!eps.length) eps.push({ verbs: null, hit: { ref, line: lineAt(start), symbol: `${nsv}${route}` } });
+        h.rest.push({ rx, eps });
       }
     }
     return h;
   }
 
-  /** admin-ajax.php?action=X -> its wp_ajax_X callback; /wp-json/<route> or ?rest_route=<route> -> register_rest_route */
-  private async wordpress(root: string, segs: string[], key: string): Promise<Resolved | null> {
+  /** admin-ajax.php?action=X -> its wp_ajax_X callback; /wp-json/<route> or ?rest_route=<route> -> the register_rest_route callback for the verb */
+  private async wordpress(root: string, segs: string[], key: string, method: string): Promise<Resolved | null> {
     const p = segs.join("/");
     if (p === "wp-admin/admin-ajax.php" && key) {
       const h = (await this.wpHooks(root)).ajax.get(percentDecode(key));
@@ -352,8 +416,10 @@ export class Resolver {
     }
     const route = segs[0] === "wp-json" ? "/" + segs.slice(1).join("/") : key && (p === "" || p === "index.php") ? "/" + percentDecode(key).replace(/^\/+/, "") : null;
     if (!route || route.length > 256) return null;
-    const h = (await this.wpHooks(root)).rest.find((x) => x.rx.test(route));
-    return h ? this.hit(h.hit) : null;
+    const eps = (await this.wpHooks(root)).rest.filter((x) => x.rx.test(route)).flatMap((x) => x.eps);
+    const verb = method.toUpperCase() === "HEAD" ? "GET" : method.toUpperCase();
+    const ep = eps.find((e) => !e.verbs || e.verbs.includes(verb)) ?? eps[0]; // no verb match (OPTIONS, unknown): the first endpoint
+    return ep ? this.hit(ep.hit) : null;
   }
 
   /**
@@ -376,7 +442,7 @@ export class Resolver {
     const front = (wp || lv) && this.f(`${base}/index.php`, "f") ? `${base}/index.php` : null;
 
     if (wp) {
-      const r = await this.wordpress(wp, segs, req.key ?? "");
+      const r = await this.wordpress(wp, segs, req.key ?? "", req.method ?? "");
       if (r) return r;
     }
     const direct = this.f(at(segs));

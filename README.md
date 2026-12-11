@@ -60,7 +60,7 @@ Env: `PORT` (web), `API_PORT` (api), `API_URL` (web to api), `IR_DATA_DIR` (defa
 
 ## Acquiring a server
 
-`scripts/acquire/ir-acquire.sh` (also served at `GET /api/acquisition/script`) collects `/var/log`, the web server config, the web root, volatile state, `/tmp` and system files into a `<HOST>_<TS>.tar.gz` with a `.sha256`. Upload it from the incident page, or copy it to an import root and import the extracted folder.
+`scripts/acquire/ir-acquire.sh` (also served at `GET /api/acquisition/script`) collects `/var/log`, the web server config, the web root, volatile state (incl. `listen_procs.txt`: where each listening process runs from), `/tmp`, system files and the app dirs passed after the output dir (`bash ir-acquire.sh <out> /home/nodeapp/app /home/nodeapp/.pm2/logs`, kind `app`, for apps outside `/var/www` such as Node behind a reverse proxy) into a `<HOST>_<TS>.tar.gz` with a `.sha256`. Upload it from the incident page, or copy it to an import root and import the extracted folder.
 
 ## Connect an MCP client
 

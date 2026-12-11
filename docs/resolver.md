@@ -58,13 +58,15 @@ language-specific code.
 |-----------|-----------------|
 | **CodeIgniter 3** (+ HMVC) | `/index.php/<module>/<method>` → `modules/<module>/controllers/<Module>.php` at the method line; `routes.php`; module controllers (`modules/` next to `application/`, and `application/modules/`); `application/controllers/[subdir/]`. Follows the front controller's `$system_path` / `$application_folder` (e.g. `index.php` alone in `public/`). |
 | **Laravel** | Package service providers from `bootstrap/cache/packages.php` (their `loadRoutesFrom`), then `routes/web.php` + `api.php`. Handles groups/`prefix`/`namespace`/`controller`, `resource`/`apiResource` with `only`/`except`, `Auth::routes()`, multi-line and chained calls. Resolves classes via `vendor/composer/autoload_psr4.php`; a method missing in the controller is looked up in its traits. Matches by verb; a `POST` with no `POST` route tries `PUT`/`PATCH`/`DELETE` (`_method`). |
-| **WordPress** | `wp-admin/admin-ajax.php?action=X` → the `wp_ajax_X` callback; `/wp-json/<route>` or `?rest_route=<route>` → `register_rest_route`, scanned under `wp-content`. |
+| **WordPress** | `wp-admin/admin-ajax.php?action=X` → the `wp_ajax_X` callback; `/wp-json/<route>` or `?rest_route=<route>` → the `register_rest_route` callback for the request's verb (`'methods'`, incl. `WP_REST_Server::READABLE` & co), scanned under `wp-content`. |
 
 ### Error-log line links
 
 Error-log events link by their own `log.origin.file.name` / `line` (PHP `in <file> on line N`):
 `exact`, or `missing` when no acquisition has the file. Applies to Apache/nginx/PHP error logs
-and the app logs (Laravel, CodeIgniter) that carry `at <file>:<line>` / stack frames.
+and the app logs (Laravel, CodeIgniter) that carry `at <file>:<line>` / stack frames, and to Node.js stack frames
+(`at fn (/app/x.js:21:25)`, `at /app/x.js:21:25`, `at file:///app/x.mjs:3:9`) in pm2 logs (`~/.pm2/logs`, collected with
+the acquisition script's `APP_DIR` arguments) and in any log under `/var/log`.
 
 ## Not supported (and how it falls back)
 
@@ -75,8 +77,12 @@ and the app logs (Laravel, CodeIgniter) that carry `at <file>:<line>` / stack fr
   `ProxyPass`. The vhost still matches (`ir.vhost_id` is set), but there is nothing on disk to
   point at, so `ir.code.*` stays empty. Deploy the app as files under a `DocumentRoot` to get
   `exact` resolution.
-- **WordPress routes held in a variable** — a namespace/route stored in `$this->namespace`
-  (most of core's `/wp/v2`) is not matched; those requests fall back to `guess index.php`.
+- **WordPress routes defined outside the plugin file, and core** — a namespace/route built from literals, class
+  constants (`self::route_namespace`), properties (`$this->namespace`, `'/' . $this->rest_base`) or variables **of the
+  same file** is resolved, across lines. A name defined in another file (a parent class's `$namespace`) is not followed,
+  and core's `/wp/v2` (under `wp-includes`) is not scanned; those requests fall back to `guess index.php`.
+- **WordPress AJAX via POST** — `action` is in the request body, which access logs do not record, so the request
+  resolves to `admin-ajax.php` itself (`exact`). Only `?action=` in the query string reaches the callback.
 
 ## Quick reference
 

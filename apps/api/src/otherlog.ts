@@ -3,6 +3,7 @@ import { createReadStream } from "node:fs";
 import path from "node:path";
 import { createGunzip } from "node:zlib";
 import { stageLines, type LogRef } from "./access.js";
+import { NODE_FRAME } from "./applog.js";
 import { isMonth, wrapCtes, wrapYear } from "./syslog.js";
 
 /** any other file under /var/log (callers try the specific parsers first); binary files are skipped at ingest, see `isTextFile` */
@@ -62,12 +63,13 @@ const LEVEL = String.raw`(?:^|[\s\[(<|])(emerg|alert|critical|crit|fatal|severe|
  * (or an access-log [dd/Mon/yyyy:...] anywhere), log.level from a level word right after it, process.name / pid from "prog[pid]: ".
  * Times without a zone are host local (`offset`); times without a year are counted back from the file's mtime (`ref`) like syslog.
  * Lines without a time (continuations, dmesg's seconds since boot) are kept as other.<family>.unparsed.
+ * A Node.js stack frame (an app under systemd writing to /var/log/<app>/) is log.origin.file.*, which the resolver links.
  * shortcut: one format list for every file, no per-product parsing; add a dedicated parser when a log matters for an investigation.
  */
 export async function ingestOtherLog(c: DuckDBConnection, f: LogRef, offset: string, ref: { year: number; month: number }): Promise<number> {
   const n = await stageLines(c, f.storedPath, f.skipLines);
   await c.run(
-    `INSERT INTO events (id, host_id, acquisition_id, file_id, line_no, "@timestamp", "event.dataset", message, "log.level", "process.name", "process.pid")
+    `INSERT INTO events (id, host_id, acquisition_id, file_id, line_no, "@timestamp", "event.dataset", message, "log.level", "process.name", "process.pid", "log.origin.file.name", "log.origin.file.line")
      WITH x AS (
        SELECT line_no, message,
          regexp_extract(message, '${ISO}', ['y','mo','d','t','frac','zone','rest']) AS i, regexp_matches(message, '${ISO}') AS is_i,
@@ -112,7 +114,9 @@ export async function ingestOtherLog(c: DuckDBConnection, f: LogRef, offset: str
        message,
        CASE lvl WHEN '' THEN NULL WHEN 'err' THEN 'error' WHEN 'warn' THEN 'warning' WHEN 'crit' THEN 'critical' ELSE lvl END,
        NULLIF(p.prog, ''),
-       TRY_CAST(NULLIF(p.pid, '') AS INTEGER)
+       TRY_CAST(NULLIF(p.pid, '') AS INTEGER),
+       NULLIF(regexp_extract(message, '${NODE_FRAME}', 1), ''),
+       TRY_CAST(NULLIF(regexp_extract(message, '${NODE_FRAME}', 2), '') AS INTEGER)
      FROM z`,
     [f.acquisitionId, f.path, f.hostId, f.fileId, offset, ref.year, ref.month, otherDataset(f.path)],
   );

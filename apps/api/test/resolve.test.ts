@@ -315,6 +315,88 @@ describe("Resolver", () => {
     expect(await r.resolve(vh, "/2025/12/hello-world/")).toMatchObject({ method: "guess", symbol: "index.php" });
   });
 
+  it("WordPress REST: names from constants, properties and variables across lines, the callback for the verb, never permission_callback", async () => {
+    const W = "/var/www/blog";
+    const LAB = [ // a string callback followed by permission_callback on the next line
+      "<?php",
+      "add_action('rest_api_init', function () {",
+      "    register_rest_route('lab/v1', '/items', [",
+      "        'methods' => 'GET',",
+      "        'callback' => 'lab_tools_items',",
+      "        'permission_callback' => '__return_true',",
+      "    ]);",
+      "});",
+      "function lab_tools_items() { return []; }",
+    ].join("\n");
+    const CF7 = [ // contact-form-7 includes/rest-api.php: class constant, arguments on separate lines, one endpoint per verb
+      "<?php",
+      "class WPCF7_REST_Controller {",
+      "\tconst route_namespace = 'contact-form-7/v1';",
+      "\tpublic function register_routes() {",
+      "\t\tregister_rest_route( self::route_namespace,",
+      "\t\t\t'/contact-forms',",
+      "\t\t\tarray(",
+      "\t\t\t\tarray(",
+      "\t\t\t\t\t'methods' => WP_REST_Server::READABLE,",
+      "\t\t\t\t\t'callback' => array( $this, 'get_contact_forms' ),",
+      "\t\t\t\t\t'permission_callback' => function () { return current_user_can( 'wpcf7_read_contact_forms' ); },",
+      "\t\t\t\t),",
+      "\t\t\t\tarray(",
+      "\t\t\t\t\t'callback' => array( $this, 'create_contact_form' ),",
+      "\t\t\t\t\t'methods' => WP_REST_Server::CREATABLE,",
+      "\t\t\t\t),",
+      "\t\t\t)",
+      "\t\t);",
+      "\t\tregister_rest_route( self::route_namespace,",
+      "\t\t\t'/contact-forms/(?P<id>\\d+)/feedback',",
+      "\t\t\tarray( 'methods' => WP_REST_Server::CREATABLE, 'callback' => array( $this, 'create_feedback' ) )",
+      "\t\t);",
+      "\t}",
+      "\tpublic function get_contact_forms( WP_REST_Request $request ) {}",
+      "\tpublic function create_contact_form( WP_REST_Request $request ) {}",
+      "\tpublic function create_feedback( WP_REST_Request $request ) {}",
+      "}",
+    ].join("\n");
+    const SHOP = [ // WooCommerce style: properties, concatenation; a variable; a closure; a namespace defined in another file
+      "<?php",
+      "class Orders extends Base {",
+      "  protected $namespace = 'shop/v3';",
+      "  protected $rest_base = 'orders';",
+      "  public function register_routes() {",
+      "    register_rest_route( $this->namespace, '/' . $this->rest_base . '/(?P<id>[\\d]+)', array(",
+      "      array( 'methods' => 'DELETE', 'callback' => [ $this, 'delete_item' ] ),",
+      "      array( 'methods' => 'GET, POST', 'callback' => [ $this, 'get_item' ] ),",
+      "    ) );",
+      "    $ns = 'hooks/v1';",
+      "    register_rest_route( $ns, '/ping', array( 'methods' => 'GET', 'callback' => function () { return 1; } ) );",
+      "    register_rest_route( $this->parent_ns, '/x', array( 'callback' => 'nope' ) );",
+      "  }",
+      "  public function get_item() {}",
+      "  public function delete_item() {}",
+      "}",
+    ].join("\n");
+    const { r, id } = env([
+      [W, "d"], [`${W}/index.php`, "f", "<?php"], [`${W}/wp-includes/version.php`, "f", "<?php"],
+      [`${W}/wp-content/plugins/lab-tools/lab-tools.php`, "f", LAB],
+      [`${W}/wp-content/plugins/contact-form-7/includes/rest-api.php`, "f", CF7],
+      [`${W}/wp-content/plugins/shop/orders.php`, "f", SHOP],
+    ]);
+    const vh = vhost({ documentRoot: W });
+    const L = id(`${W}/wp-content/plugins/lab-tools/lab-tools.php`), C = id(`${W}/wp-content/plugins/contact-form-7/includes/rest-api.php`), S = id(`${W}/wp-content/plugins/shop/orders.php`);
+    expect(await r.resolve(vh, "/wp-json/lab/v1/items", { method: "GET" })).toEqual({ fileId: L, line: 9, symbol: "lab_tools_items", method: "route" });
+    expect(await r.resolve(vh, "/wp-json/contact-form-7/v1/contact-forms", { method: "GET" })).toEqual({ fileId: C, line: 24, symbol: "get_contact_forms", method: "route" });
+    expect(await r.resolve(vh, "/wp-json/contact-forms/x", { method: "GET" })).toMatchObject({ method: "guess" });
+    expect(await r.resolve(vh, "/wp-json/contact-form-7/v1/contact-forms", { method: "POST" })).toMatchObject({ fileId: C, line: 25, symbol: "create_contact_form" }); // 'methods' after 'callback'
+    expect(await r.resolve(vh, "/wp-json/contact-form-7/v1/contact-forms/6/feedback", { method: "POST" })).toMatchObject({ fileId: C, line: 26, symbol: "create_feedback" });
+    expect(await r.resolve(vh, "/wp-json/contact-form-7/v1/contact-forms/6/feedback", { method: "OPTIONS" })).toMatchObject({ symbol: "create_feedback" }); // no verb match: the first
+    expect(await r.resolve(vh, "/wp-json/shop/v3/orders/12", { method: "DELETE" })).toMatchObject({ fileId: S, line: 15, symbol: "delete_item" });
+    expect(await r.resolve(vh, "/wp-json/shop/v3/orders/12", { method: "POST" })).toMatchObject({ fileId: S, line: 14, symbol: "get_item" });
+    expect(await r.resolve(vh, "/wp-json/shop/v3/orders/12", { method: "HEAD" })).toMatchObject({ symbol: "get_item" });
+    expect(await r.resolve(vh, "/wp-json/hooks/v1/ping", { method: "GET" })).toMatchObject({ fileId: S, line: 11, symbol: "hooks/v1/ping" }); // closure: the callback line
+    expect(await r.resolve(vh, "/", { key: "/hooks/v1/ping", method: "GET" })).toMatchObject({ symbol: "hooks/v1/ping" });
+    expect(await r.resolve(vh, "/wp-json/x", { method: "GET" })).toMatchObject({ method: "guess", symbol: "index.php" }); // $this->parent_ns: not in this file
+  });
+
   it("reads each controller once however many requests hit it", async () => {
     const { r, reads } = env([...CI, [`${R}/modules/settings/controllers/Settings.php`, "f", SETTINGS]]);
     for (let i = 0; i < 200; i++) await r.resolve(vhost(), `/index.php/settings/get_list/${i}`);

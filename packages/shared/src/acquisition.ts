@@ -27,8 +27,12 @@ export const ACQ_ITEMS: AcqItem[] = [
     why: "Source code plus a complete listing: the Source page, and the log-to-code resolver (exact file, route, method line).",
   },
   {
-    kind: "volatile", label: "Volatile state", level: "recommended", paths: ["ps", "ss", "netstat", "lsof", "who", "last", "date", "uname", "ip", "/var/spool/cron"],
-    why: "Running processes, connections, open files, logged-in users and the clock. Collect this first: it is lost on reboot.",
+    kind: "volatile", label: "Volatile state", level: "recommended", paths: ["ps", "ss", "netstat", "lsof", "who", "last", "date", "uname", "ip", "/var/spool/cron", "/proc"],
+    why: "Running processes, connections, open files, logged-in users and the clock, and where each listening process runs from (listen_procs.txt). Collect this first: it is lost on reboot.",
+  },
+  {
+    kind: "app", label: "Application outside /var/www", level: "optional", paths: ["APP_DIR"],
+    why: "An app found during triage that lives elsewhere, e.g. Node behind a reverse proxy in /home/<user>/app with its pm2 logs, or /opt/<app>: pass each dir as an argument after the output dir.",
   },
   {
     kind: "tmp", label: "Temporary directories", level: "recommended", paths: ["/tmp", "/var/tmp", "/dev/shm"],

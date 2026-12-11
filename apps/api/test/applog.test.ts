@@ -61,7 +61,31 @@ describe("application logs", () => {
     expect(ev[3]).toMatchObject({ file: "/var/www/news/application/views/news/view.php", line: 7 });
   });
 
-  it("paths: only inside web roots, never /var/log; the Laravel zone from config/app.php", () => {
+  it("pm2: pm2 --time and ISO headers, carried to the stack trace; every Node frame form is the origin; no level", async () => {
+    const log = [
+      "nodeapp listening on 3005",
+      "2026-12-03T08:57:59.659Z GET /api/v1/crash TypeError: Cannot read properties of undefined (reading 'value')",
+      "    at /home/nodeapp/app/routes/api.js:21:25",
+      "    at Layer.handle [as handle_request] (/home/nodeapp/app/node_modules/express/lib/router/layer.js:95:5)",
+      "    at async Promise.all (index 0)",
+      "    at file:///srv/esm/app.mjs:3:9",
+      "2026-12-03T16:00:00: Error: boom",
+    ].join("\n");
+    const { ev } = await load(log, "/home/nodeapp/.pm2/logs/nodeapp-error-0.log", "+07:00");
+    expect(ev.map((e) => e.ds)).toEqual(["pm2.log.unparsed", "pm2.log", "pm2.log", "pm2.log", "pm2.log", "pm2.log", "pm2.log"]);
+    expect(ev[1]).toMatchObject({ ts: "2026-12-03T08:57:59", level: null, file: null });
+    expect(ev[2]).toMatchObject({ ts: "2026-12-03T08:57:59", file: "/home/nodeapp/app/routes/api.js", line: 21 });
+    expect(ev[3]).toMatchObject({ file: "/home/nodeapp/app/node_modules/express/lib/router/layer.js", line: 95 });
+    expect(ev[4]).toMatchObject({ file: null });
+    expect(ev[5]).toMatchObject({ file: "/srv/esm/app.mjs", line: 3 });
+    expect(ev[6]).toMatchObject({ ts: "2026-12-03T09:00:00" }); // pm2 --time is local: the host offset
+  });
+
+  it("paths: only inside app dirs, never /var/log; the Laravel zone from config/app.php", () => {
+    expect(isAppLogPath("/home/nodeapp/.pm2/logs/nodeapp-out-0.log")).toBe(true);
+    expect(isAppLogPath("/root/.pm2/logs/api-error__2026-12-03_00-00-00.log.gz")).toBe(true);
+    expect(isAppLogPath("/home/nodeapp/.pm2/pm2.log")).toBe(false); // the daemon's own log
+    expect(isAppLogPath("/home/nodeapp/.pm2/logs/nodeapp-out-0.log.bak")).toBe(false);
     expect(isAppLogPath("/var/www/shop/storage/logs/laravel.log")).toBe(true);
     expect(isAppLogPath("/var/www/shop/storage/logs/laravel-2026-11-30.log")).toBe(true);
     expect(isAppLogPath("/var/www/news/application/logs/log-2026-11-30.php")).toBe(true);
@@ -82,6 +106,8 @@ describe("application logs", () => {
     put("var_www", "var/www/shop/app/Http/Controllers/HomeController.php", "<?php\n".repeat(400));
     put("var_www", "var/www/shop/storage/logs/laravel-2026-11-30.log", LARAVEL + "\n");
     put("var_www", "var/www/news/application/logs/log-2026-11-30.php", "ERROR - 2026-11-30 09:00:00 --> boom /var/www/news/application/gone.php 3\n");
+    put("app", "home/nodeapp/app/routes/api.js", "x\n".repeat(30));
+    put("app", "home/nodeapp/.pm2/logs/nodeapp-error-0.log", "2026-11-30T02:00:00.000Z TypeError: x\n    at /home/nodeapp/app/routes/api.js:21:25\n    at /home/nodeapp/app/gone.js:1:1\n");
     const app = buildApp();
     await app.inject({ method: "POST", url: "/api/incidents", payload: { name: "apps" } });
     expect((await app.inject({ method: "POST", url: "/api/incidents/apps/import", payload: { path: path.join(t.dir, "ev") } })).statusCode).toBe(202);
@@ -94,6 +120,9 @@ describe("application logs", () => {
     const ev = await rows<any>(inc, `SELECT ${COLS}, "ir.code.method" AS m, "ir.code.line" AS cl FROM events WHERE "event.dataset" IN ('laravel.log', 'codeigniter.log') ORDER BY ts, line_no`);
     expect(ev.find((e) => e.line === 312)).toMatchObject({ ts: "2026-11-30T02:57:06", m: "exact", cl: 312 });
     expect(ev.find((e) => e.ds === "codeigniter.log")).toMatchObject({ ts: "2026-11-30T02:00:00", m: "missing" });
+    expect(job.log).toContain("APP01:/home/nodeapp/.pm2/logs/nodeapp-error-0.log 3 lines");
+    const node = await rows<any>(inc, `SELECT ${COLS}, "ir.code.method" AS m, "ir.code.line" AS cl FROM events WHERE "event.dataset" = 'pm2.log' ORDER BY line_no`);
+    expect(node.map((e) => [e.ts, e.m, e.cl])).toEqual([["2026-11-30T02:00:00", null, null], ["2026-11-30T02:00:00", "exact", 21], ["2026-11-30T02:00:00", "missing", null]]);
     await app.close();
   });
 });
