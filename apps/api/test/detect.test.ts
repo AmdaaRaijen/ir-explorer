@@ -102,10 +102,12 @@ describe("attack detection on import", () => {
     expect(dWeb.rows[0]["ir.attacker"]).toBe("true");
     expect(dWeb.rows[0]["ir.attack.type"]).toBeNull();
 
-    // /attackers endpoint summarizes all 4 attacker IPs accurately
+    // /attackers endpoint summarizes all 4 attacker IPs accurately (paginated + searchable)
     const res = await app.inject({ url: "/api/incidents/det/attackers" });
     expect(res.statusCode).toBe(200);
-    const attackers = res.json();
+    const body = res.json();
+    expect(body).toMatchObject({ total: 4, total_all: 4, page: 1, limit: 10 });
+    const attackers = body.rows;
     expect(attackers.map((a: any) => a.ip).sort()).toEqual(["198.51.100.50", "198.51.100.99", "203.0.113.10", "203.0.113.77"]);
     const attA = attackers.find((a: any) => a.ip === "203.0.113.10");
     expect(attA).toMatchObject({
@@ -115,12 +117,24 @@ describe("attack detection on import", () => {
     });
     expect(attA.first_seen).toMatch(/^2026-01-02T/);
     expect(attA.last_seen).toMatch(/^2026-01-02T/);
+
+    // pagination (page & limit) + IP search (q) + validation
+    const p1 = (await app.inject({ url: "/api/incidents/det/attackers", query: { page: "1", limit: "2" } })).json();
+    const p2 = (await app.inject({ url: "/api/incidents/det/attackers", query: { page: "2", limit: "2" } })).json();
+    expect(p1).toMatchObject({ total: 4, total_all: 4, page: 1, limit: 2 });
+    expect(p1.rows).toHaveLength(2);
+    expect(p2.rows).toHaveLength(2);
+    expect([...p1.rows, ...p2.rows].map((a: any) => a.ip)).toEqual(attackers.map((a: any) => a.ip));
+    const filtered = (await app.inject({ url: "/api/incidents/det/attackers", query: { q: "203.0.113." } })).json();
+    expect(filtered).toMatchObject({ total: 2, total_all: 4, page: 1, limit: 10 });
+    expect(filtered.rows.map((a: any) => a.ip).sort()).toEqual(["203.0.113.10", "203.0.113.77"]);
+    expect((await app.inject({ url: "/api/incidents/det/attackers", query: { page: "abc" } })).statusCode).toBe(400);
     expect((await app.inject({ url: "/api/incidents/nope/attackers" })).statusCode).toBe(404);
 
     // Re-running resolve/detection is idempotent
     await app.inject({ method: "POST", url: "/api/incidents/det/resolve", payload: {} });
     await idle("det");
-    expect((await app.inject({ url: "/api/incidents/det/attackers" })).json()).toEqual(attackers);
+    expect((await app.inject({ url: "/api/incidents/det/attackers" })).json().rows).toEqual(attackers);
 
     await app.close();
   });
@@ -131,7 +145,7 @@ describe("attack detection on import", () => {
     await app.inject({ method: "POST", url: "/api/incidents/fix/import", payload: { path: FIXTURE } });
     await idle("fix");
 
-    const attackers = (await app.inject({ url: "/api/incidents/fix/attackers" })).json();
+    const attackers = (await app.inject({ url: "/api/incidents/fix/attackers" })).json().rows;
     const types = new Set(attackers.flatMap((a: any) => a.attacks));
     for (const k of ["sqli", "path_traversal", "xss", "rce", "ssrf", "sensitive_file", "webshell", "web_scan", "bruteforce"]) {
       expect(types.has(k), `missing attack type ${k}`).toBe(true);

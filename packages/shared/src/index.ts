@@ -18,6 +18,7 @@ export interface AttackerSummary {
   ip: string; attacks: string[]; rules: string[]; attack_events: number; total_events: number;
   first_seen: string | null; last_seen: string | null;
 }
+export interface AttackersResult { rows: AttackerSummary[]; total: number; total_all: number; page: number; limit: number }
 
 export * from "./decode"; // extensionless: Turbopack does not map .js to .ts
 export * from "./acquisition";

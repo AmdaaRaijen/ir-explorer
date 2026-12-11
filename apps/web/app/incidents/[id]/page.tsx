@@ -1,8 +1,8 @@
 "use client";
-import type { AttackerSummary, IncidentDetail, Job } from "@ir/shared";
+import type { AttackersResult, IncidentDetail, Job } from "@ir/shared";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiDown, Badge, Skeleton } from "../../components/Bits";
 import Icon from "../../components/Icon";
 import { api } from "../../lib/api";
@@ -20,26 +20,44 @@ export default function IncidentPage() {
   const [inc, setInc] = useState<IncidentDetail | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [vhosts, setVhosts] = useState<VhostRow[]>([]);
-  const [attackers, setAttackers] = useState<AttackerSummary[]>([]);
+  const [attackers, setAttackers] = useState<AttackersResult>({ rows: [], total: 0, total_all: 0, page: 1, limit: 10 });
+  const [attackerQ, setAttackerQ] = useState("");
+  const [attackerPage, setAttackerPage] = useState(1);
   const [down, setDown] = useState(false);
+  const attackerRef = useRef({ q: "", page: 1 });
+  attackerRef.current = { q: attackerQ, page: attackerPage };
+  const loadAttackers = useCallback(async (q: string, page: number) => {
+    const qs = new URLSearchParams({ page: String(page), limit: "10" });
+    if (q.trim()) qs.set("q", q.trim());
+    const d = await api<AttackersResult>(`/api/incidents/${id}/attackers?${qs}`);
+    if (d.ok && attackerRef.current.q === q && attackerRef.current.page === page) setAttackers(d.data);
+  }, [id]);
   const load = useCallback(async () => {
-    const [a, b, c, d] = await Promise.all([
+    const { q, page } = attackerRef.current;
+    const [a, b, c] = await Promise.all([
       api<IncidentDetail>(`/api/incidents/${id}`),
       api<Job[]>(`/api/incidents/${id}/jobs`),
       api<VhostRow[]>(`/api/incidents/${id}/vhosts`),
-      api<AttackerSummary[]>(`/api/incidents/${id}/attackers`),
+      loadAttackers(q, page),
     ]);
     if (c.ok) setVhosts(c.data);
-    if (d.ok) setAttackers(d.data);
     setDown(!a.ok && !!a.err.down);
     if (a.ok) setInc(a.data);
     if (b.ok) setJobs(b.data);
-  }, [id]);
+  }, [id, loadAttackers]);
   useEffect(() => {
     load();
     const t = setInterval(load, 2000); // polling is enough for v1
     return () => clearInterval(t);
   }, [load]);
+  useEffect(() => {
+    loadAttackers(attackerQ, attackerPage);
+  }, [loadAttackers, attackerQ, attackerPage]);
+
+  const attackerPages = Math.max(1, Math.ceil(attackers.total / attackers.limit));
+  useEffect(() => {
+    if (attackerPage > attackerPages) setAttackerPage(attackerPages);
+  }, [attackerPage, attackerPages]);
 
   async function rerunResolver() {
     await api(`/api/incidents/${id}/resolve`, { body: {} });
@@ -65,7 +83,7 @@ export default function IncidentPage() {
         <div className="stat"><div className="l">Files</div><div className="v">{num(inc.acquisitions.reduce((s, a) => s + a.files, 0))}</div></div>
         <div className="stat"><div className="l">Events</div><div className="v">{num(inc.hosts.reduce((s, h) => s + h.events, 0))}</div></div>
         <div className="stat"><div className="l">Virtual hosts</div><div className="v">{num(vhosts.length)}</div></div>
-        <div className="stat"><div className="l">Attacker IPs</div><div className={`v${attackers.length ? " warn" : ""}`}>{num(attackers.length)}</div></div>
+        <div className="stat"><div className="l">Attacker IPs</div><div className={`v${attackers.total_all ? " warn" : ""}`}>{num(attackers.total_all)}</div></div>
       </div>
 
       <Acquisition inc={inc} />
@@ -90,17 +108,41 @@ export default function IncidentPage() {
       </table>
 
       <h2>Detected attackers</h2>
-      {attackers.length > 0 && (
+      {attackers.total_all > 0 && (
         <div className="row" style={{ marginBottom: 6 }}>
+          <input
+            type="search"
+            className="input mono"
+            style={{ width: 200, minHeight: 24, padding: "2px 8px", fontSize: 12 }}
+            value={attackerQ}
+            onChange={(e) => { setAttackerQ(e.target.value); setAttackerPage(1); }}
+            placeholder="Search IP..."
+            aria-label="Search attacker IP"
+            spellCheck={false}
+          />
           <Link className="btn sm" href={`/incidents/${id}/discover?all=1&q=${encodeURIComponent("attacker:true")}`}><Icon name="search" size={12} />All attacker activity</Link>
           <Link className="btn sm ghost" href={`/incidents/${id}/discover?all=1&q=${encodeURIComponent("attack:*")}`}><Icon name="filter" size={12} />Attack events only</Link>
           <small>Every IP that triggers a detection rule is marked as an attacker across all its events.</small>
+          <span className="spacer" />
+          {attackers.total > 0 && (
+            <div className="row" style={{ gap: 6 }}>
+              <small className="mono">
+                {num((attackers.page - 1) * attackers.limit + 1)}–{num((attackers.page - 1) * attackers.limit + attackers.rows.length)} of {num(attackers.total)}
+              </small>
+              {attackerPages > 1 && (
+                <div className="seg" role="group" aria-label="Attackers pagination">
+                  <button type="button" className="btn sm" disabled={attackerPage <= 1} onClick={() => setAttackerPage((p) => Math.max(1, p - 1))} aria-label="Previous page"><Icon name="chevronLeft" size={12} />Prev</button>
+                  <button type="button" className="btn sm" disabled={attackerPage >= attackerPages} onClick={() => setAttackerPage((p) => Math.min(attackerPages, p + 1))} aria-label="Next page">Next<Icon name="chevronRight" size={12} /></button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
       <table className="t">
         <thead><tr><th>Source IP</th><th>Detected attacks</th><th className="num">Attack events</th><th className="num">All IP events</th><th>Window (UTC)</th><th style={{ width: 1 }} /></tr></thead>
         <tbody>
-          {attackers.map((a) => (
+          {attackers.rows.map((a) => (
             <tr key={a.ip}>
               <td className="mono">{a.ip}</td>
               <td>
@@ -117,7 +159,9 @@ export default function IncidentPage() {
               </td>
             </tr>
           ))}
-          {attackers.length === 0 && <tr><td colSpan={6} className="empty">No attack patterns detected yet.</td></tr>}
+          {attackers.rows.length === 0 && (
+            <tr><td colSpan={6} className="empty">{attackerQ.trim() ? `No attacker IPs match "${attackerQ.trim()}".` : "No attack patterns detected yet."}</td></tr>
+          )}
         </tbody>
       </table>
 

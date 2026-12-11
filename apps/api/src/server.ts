@@ -128,22 +128,43 @@ export function buildApp() {
     return reply.code(202).send({ id: jobId });
   });
 
-  app.get<{ Params: { id: string } }>("/api/incidents/:id/attackers", async (req, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { q?: string; page?: string; limit?: string } }>("/api/incidents/:id/attackers", async (req, reply) => {
     if (!(await rows(await catalogDb(), `SELECT 1 FROM incidents WHERE id = $1`, [req.params.id])).length) return reply.code(404).send({ error: "not found" });
-    const list = await rows<Record<string, any>>(await incidentDb(req.params.id),
+    const parsePosInt = (v: string | undefined, def: number, max: number) => {
+      if (v === undefined || v === "") return def;
+      if (!/^\d+$/.test(v)) return null;
+      return Math.min(max, Math.max(1, Number(v)));
+    };
+    const page = parsePosInt(req.query.page, 1, 100_000);
+    const limit = parsePosInt(req.query.limit, 10, 100);
+    if (page === null || limit === null) return reply.code(400).send({ error: "page and limit must be positive integers" });
+    const q = (req.query.q ?? "").trim();
+    const inst = await incidentDb(req.params.id);
+    const totalAll = Number((await rows(inst, `SELECT count(*) AS n FROM attackers`))[0].n);
+    const where = q ? `WHERE ip ILIKE $1 ESCAPE '\\'` : "";
+    const params: any[] = q ? [`%${q.replace(/[\\%_]/g, (m) => "\\" + m)}%`] : [];
+    const total = q ? Number((await rows(inst, `SELECT count(*) AS n FROM attackers ${where}`, params))[0].n) : totalAll;
+    const offset = (page - 1) * limit;
+    const list = await rows<Record<string, any>>(inst,
       `SELECT ip, attacks, rules, CAST(attack_events AS DOUBLE) AS attack_events, CAST(total_events AS DOUBLE) AS total_events,
               strftime(first_seen AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS first_seen,
               strftime(last_seen AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS last_seen
-       FROM attackers ORDER BY attack_events DESC, total_events DESC, ip`);
-    return list.map((r) => ({
-      ip: String(r.ip),
-      attacks: JSON.parse(String(r.attacks || "[]")) as string[],
-      rules: JSON.parse(String(r.rules || "[]")) as string[],
-      attack_events: Number(r.attack_events),
-      total_events: Number(r.total_events),
-      first_seen: r.first_seen ?? null,
-      last_seen: r.last_seen ?? null,
-    }));
+       FROM attackers ${where} ORDER BY attack_events DESC, total_events DESC, ip LIMIT ${limit} OFFSET ${offset}`, params);
+    return {
+      rows: list.map((r) => ({
+        ip: String(r.ip),
+        attacks: JSON.parse(String(r.attacks || "[]")) as string[],
+        rules: JSON.parse(String(r.rules || "[]")) as string[],
+        attack_events: Number(r.attack_events),
+        total_events: Number(r.total_events),
+        first_seen: r.first_seen ?? null,
+        last_seen: r.last_seen ?? null,
+      })),
+      total,
+      total_all: totalAll,
+      page,
+      limit,
+    };
   });
 
   app.get<{ Params: { id: string } }>("/api/incidents/:id/jobs", async (req) =>
