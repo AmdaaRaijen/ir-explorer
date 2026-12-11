@@ -17,9 +17,11 @@ const readLines = (f: string) => {
   const b = readFileSync(path.join(LOGDIR, f));
   return (f.endsWith(".gz") ? gunzipSync(b) : b).toString("utf8").replace(/\n$/, "").split("\n");
 };
-// the 75 lines that get ingested (same dedupe as the importer: plain wins over .gz)
+// the access lines that get ingested (same dedupe as the importer: plain wins over .gz)
 const present = readdirSync(LOGDIR).filter((n) => n.includes("access"));
 const allLines = present.filter((n) => !(n.endsWith(".gz") && present.includes(n.slice(0, -3)))).flatMap(readLines);
+const N = allLines.length;
+const PARSED = N - 3;
 
 async function setup() {
   const app = buildApp();
@@ -54,10 +56,10 @@ describe("discover endpoints", () => {
     expect(r.body.rows.length).toBe(want404);
     expect(r.body.rows.every((x: any) => x["http.response.status_code"] === 404)).toBe(true);
     expect((await get("search", { q: "status >= 400 AND method:get" })).body.total).toBe(allLines.filter((l) => /"GET [^"]*" (4|5)\d\d /.test(l)).length);
-    expect((await get("search", { q: "NOT status:404" })).body.total).toBe(75 - want404); // NULL status (unparsed) rows are included
+    expect((await get("search", { q: "NOT status:404" })).body.total).toBe(N - want404); // NULL status (unparsed) rows are included
     expect((await get("search", { q: "shell.php" })).body.total).toBe(allLines.filter((l) => l.toLowerCase().includes("shell.php")).length);
     expect((await get("search", { q: `url:"/search.php?q=red shoes&page=2"` })).body.total).toBeGreaterThan(0); // url.decoded has plus-as-space
-    expect((await get("search", { q: "" })).body.total).toBe(75);
+    expect((await get("search", { q: "" })).body.total).toBe(N);
     await app.close();
   });
 
@@ -65,9 +67,9 @@ describe("discover endpoints", () => {
     const { app, get } = await setup();
     const r = await get("search", { limit: 500 });
     const ts = r.body.rows.map((x: any) => x["@timestamp"]);
-    expect(ts.length).toBe(75);
+    expect(ts.length).toBe(N);
     const firstNull = ts.indexOf(null);
-    expect(firstNull).toBe(72);
+    expect(firstNull).toBe(PARSED);
     expect(ts.slice(firstNull).every((t: unknown) => t === null)).toBe(true);
     const sorted = ts.slice(0, firstNull);
     expect([...sorted].sort().reverse()).toEqual(sorted);
@@ -83,13 +85,13 @@ describe("discover endpoints", () => {
     do {
       const r = await get("search", { limit: 10, sort, ...(after ? { after } : {}) });
       expect(r.status).toBe(200);
-      expect(r.body.total).toBe(after ? null : 75);
+      expect(r.body.total).toBe(after ? null : N);
       seen.push(...r.body.rows.map((x: any) => x.id));
       after = r.body.next ?? undefined;
       pages++;
     } while (after);
-    expect(pages).toBe(8);
-    expect(new Set(seen).size).toBe(75);
+    expect(pages).toBe(Math.ceil(N / 10));
+    expect(new Set(seen).size).toBe(N);
     const all = (await get("search", { limit: 500, sort })).body.rows;
     expect(seen).toEqual(all.map((x: any) => x.id));
     const ts = all.map((x: any) => x["@timestamp"]).filter((t: any) => t !== null);
@@ -100,7 +102,7 @@ describe("discover endpoints", () => {
 
   it("limit is capped at 500 and bad values are 400", async () => {
     const { app, get } = await setup();
-    expect((await get("search", { limit: 100000 })).body.rows.length).toBe(75);
+    expect((await get("search", { limit: 100000 })).body.rows.length).toBe(N);
     expect((await get("search", { limit: "x" })).status).toBe(400);
     expect((await get("search", { after: "not-a-cursor" })).status).toBe(400);
     expect((await get("search", { sort: "id; drop" })).status).toBe(400);
@@ -112,12 +114,12 @@ describe("discover endpoints", () => {
     const h = await get("histogram");
     expect(h.body.buckets.length).toBeGreaterThan(0);
     expect(h.body.buckets.length).toBeLessThanOrEqual(100);
-    expect(h.body.buckets.reduce((s: number, b: any) => s + b.count, 0) + h.body.missing).toBe(75);
+    expect(h.body.buckets.reduce((s: number, b: any) => s + b.count, 0) + h.body.missing).toBe(N);
     expect(h.body.missing).toBe(3);
     const range = (await get("range")).body;
     const bounded = await get("histogram", { from: range.min, to: range.max });
     expect(bounded.body.buckets.reduce((s: number, b: any) => s + b.count, 0)).toBe((await get("search", { from: range.min, to: range.max })).body.total);
-    expect(bounded.body.buckets.reduce((s: number, b: any) => s + b.count, 0)).toBe(72);
+    expect(bounded.body.buckets.reduce((s: number, b: any) => s + b.count, 0)).toBe(PARSED);
     const f = await get("histogram", { q: "status:404" });
     expect(f.body.buckets.reduce((s: number, b: any) => s + b.count, 0)).toBe((await get("search", { q: "status:404" })).body.total);
     expect(["1s", "5s", "30s", "1m", "5m", "30m", "1h", "3h", "12h", "1d", "7d", "30d"]).toContain(h.body.interval);
@@ -134,7 +136,7 @@ describe("discover endpoints", () => {
   it("from/to are inclusive and filter by time", async () => {
     const { app, get } = await setup();
     const range = (await get("range")).body;
-    expect((await get("search", { from: range.min, to: range.max })).body.total).toBe(72);
+    expect((await get("search", { from: range.min, to: range.max })).body.total).toBe(PARSED);
     expect((await get("search", { from: range.max, to: range.max })).body.total).toBeGreaterThanOrEqual(1);
     expect((await get("search", { from: "2030-01-01" })).body.total).toBe(0);
     expect((await get("search", { from: "nonsense" })).status).toBe(400);
@@ -144,7 +146,7 @@ describe("discover endpoints", () => {
   it("host filter", async () => {
     const { app, get } = await setup();
     const detail = (await app.inject({ url: "/api/incidents/disc" })).json();
-    expect((await get("search", { host: detail.hosts[0].id })).body.total).toBe(75);
+    expect((await get("search", { host: detail.hosts[0].id })).body.total).toBe(N);
     expect((await get("search", { host: "nope" })).body.total).toBe(0);
     await app.close();
   });
@@ -158,7 +160,7 @@ describe("discover endpoints", () => {
     }
     const expected = [...want].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 10).map(([value, count]) => ({ value, count }));
     const r = await get("top", { field: "status" });
-    expect(r.body).toEqual({ field: "http.response.status_code", total: 75, values: expected });
+    expect(r.body).toEqual({ field: "http.response.status_code", total: N, values: expected });
     const ip = await get("top", { field: "ip", q: "status:404" });
     expect(ip.body.field).toBe("source.ip");
     expect(ip.body.values.reduce((s: number, v: any) => s + v.count, 0)).toBe(ip.body.total);
@@ -221,7 +223,7 @@ describe("discover endpoints", () => {
     expect(r.status).toBe(200);
     expect(r.body.total).toBe(0);
     expect((await get("search", { q: `message:"'); DROP TABLE events; --"` })).body.total).toBe(0);
-    expect((await get("search", {})).body.total).toBe(75);
+    expect((await get("search", {})).body.total).toBe(N);
     await app.close();
   });
 });
@@ -280,7 +282,7 @@ describe("Elasticsearch _bulk export", () => {
     expect(new Set(lines.filter((_, i) => i % 2 === 0).map((a) => a.index._id))).toEqual(new Set(want.map((e: any) => e.id)));
     expect(lines[0].index._index).toBe("case-x");
     expect(lines[1]).toMatchObject({ http: { response: { status_code: 404 } }, host: { name: "WEB01" }, log: { file: { path: expect.stringMatching(/^\/var\/log\/httpd\//) } }, event: { dataset: "apache.access" } });
-    expect((await app.inject({ url: "/api/incidents/disc/events/export" })).body.trimEnd().split("\n").length).toBe(2 * 75); // default index ir-<incident>
+    expect((await app.inject({ url: "/api/incidents/disc/events/export" })).body.trimEnd().split("\n").length).toBe(2 * N); // default index ir-<incident>
     expect((await app.inject({ url: "/api/incidents/disc/events/export", query: { es_index: "Bad Index" } })).statusCode).toBe(400);
     expect((await app.inject({ url: "/api/incidents/disc/events/export", query: { q: "status:abc" } })).statusCode).toBe(400);
     expect((await app.inject({ url: "/api/incidents/nope/events/export" })).statusCode).toBe(404);

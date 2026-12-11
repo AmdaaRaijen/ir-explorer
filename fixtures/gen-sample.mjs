@@ -46,8 +46,28 @@ const resolverLines = [
   hit(6, "GET", "/../../../etc/passwd", 404), // traversal: must stay unresolved
   hit(7, "GET", "/uploads/../index.php", 200), // normalises to a file inside the docroot
   hit(8, "GET", "/index.php/nosuchmodule/run", 404), // only the front controller is known: guess
-].join("\n") + "\n";
-const shopLog = lines(50, 0, true) + resolverLines;
+];
+// 36 synthetic attack-detection lines (line numbers 60..95) covering SQLi, traversal, XSS, RCE, SSRF, sensitive file, web scan & brute force
+const atk = (ip, s, method, url, status = 200, ua = "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0") =>
+  `${ip} - - [${ts(s)}] "${method} ${url} HTTP/1.1" ${status} 512 "-" "${ua}"`;
+const attackLines = [
+  // Attacker 1 (203.0.113.99): benign recon + multi-vector web attacks + benign post-exploitation visit
+  atk("203.0.113.99", 2300, "GET", "/", 200),
+  atk("203.0.113.99", 2305, "GET", "/catalog.php?q=1%27%20UNION%20SELECT%201,2,3--", 200),
+  atk("203.0.113.99", 2310, "GET", "/catalog.php?id=1+OR+1=1", 200),
+  atk("203.0.113.99", 2315, "GET", "/view.php?file=php://filter/convert.base64-encode/resource=index.php", 200),
+  atk("203.0.113.99", 2320, "GET", "/feedback.php?msg=%3Cscript%3Ealert(1)%3C/script%3E", 200),
+  atk("203.0.113.99", 2325, "GET", "/diag.php?host=127.0.0.1;whoami", 200),
+  atk("203.0.113.99", 2330, "GET", "/proxy.php?url=http://169.254.169.254/latest/meta-data/", 200),
+  atk("203.0.113.99", 2335, "GET", "/.env", 404),
+  atk("203.0.113.99", 2340, "GET", "/index.php", 200),
+  // Attacker 2 (198.51.100.88): scanner UA + 404 burst directory scan + web login brute force + benign hit
+  atk("198.51.100.88", 2400, "GET", "/robots.txt", 200, "Nikto/2.1.6"),
+  ...Array.from({ length: 15 }, (_, i) => atk("198.51.100.88", 2405 + i, "GET", `/scan-probe-${String(i + 1).padStart(2, "0")}.php`, 404)),
+  ...Array.from({ length: 10 }, (_, i) => atk("198.51.100.88", 2430 + i, "POST", "/wp-login.php", 401)),
+  atk("198.51.100.88", 2450, "GET", "/about", 200),
+];
+const shopLog = lines(50, 0, true) + [...resolverLines, ...attackLines].join("\n") + "\n";
 put(log + "shop_access.log", shopLog);
 const rotated = lines(10, 3, false);
 put(log + "shop_access.log-20251231", rotated);

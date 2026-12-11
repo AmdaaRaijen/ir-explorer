@@ -15,6 +15,7 @@ import { ingestOtherLog, isOtherLogPath, isTextFile } from "./otherlog.js";
 import { ingestPackageLog, isPackageLogPath } from "./package.js";
 import { ingestSyslog, isSyslogPath, localMonth } from "./syslog.js";
 import { parseListing, parseTimes, type ListingEntry } from "./listing.js";
+import { detectIncident } from "./detect.js";
 import { resolveIncident } from "./resolve.js";
 
 /** name = the artifact folder name, or the name given with `as` (import.ts runImport); it is what the acquisition id is made of */
@@ -347,18 +348,25 @@ export async function runImport(incidentId: string, jobId: string, root: string,
     } catch (e) {
       log(`resolver failed: ${(e as Error).message ?? e}`);
     }
+    try {
+      await detectIncident(incidentId, log); // likewise, attack detection errors go to the job log
+    } catch (e) {
+      log(`detect failed: ${(e as Error).message ?? e}`);
+    }
     await upd("done", 100);
   } catch (e) {
     await upd("failed", 0, String((e as Error).message ?? e));
   }
 }
 
-/** re-run the vhost parser and the resolver only */
+/** re-run the vhost parser, resolver, and attack detector */
 export async function runResolve(incidentId: string, jobId: string) {
   const { log, upd } = jobUpdater(jobId);
   try {
     await upd("running", 10);
     await resolveIncident(incidentId, log);
+    await upd("running", 70);
+    await detectIncident(incidentId, log);
     await upd("done", 100);
   } catch (e) {
     await upd("failed", 0, String((e as Error).message ?? e));

@@ -23,6 +23,7 @@ const CATALOG = [
 const INCIDENT = [
   // aliases / server_aliases / access_logs / directory_index hold JSON text (arrays); access_logs are resolved absolute paths before symlink handling
   `CREATE TABLE IF NOT EXISTS vhosts(id VARCHAR, host_id VARCHAR, server_name VARCHAR, server_aliases VARCHAR, document_root VARCHAR, access_logs VARCHAR, error_log VARCHAR, aliases VARCHAR, directory_index VARCHAR, conf_file VARCHAR, conf_line INTEGER, is_default BOOLEAN)`,
+  `CREATE TABLE IF NOT EXISTS attackers(ip VARCHAR PRIMARY KEY, attacks VARCHAR, rules VARCHAR, attack_events BIGINT, total_events BIGINT, first_seen TIMESTAMPTZ, last_seen TIMESTAMPTZ)`,
   `CREATE TABLE IF NOT EXISTS files(id VARCHAR, host_id VARCHAR, acquisition_id VARCHAR, path VARCHAR, stored_path VARCHAR, type VARCHAR, size BIGINT, mode VARCHAR, owner VARCHAR, "group" VARCHAR, link_target VARCHAR, mtime TIMESTAMPTZ, sha256 VARCHAR, atime TIMESTAMPTZ, ctime TIMESTAMPTZ)`,
   // incident DBs created before atime/ctime existed
   `ALTER TABLE files ADD COLUMN IF NOT EXISTS atime TIMESTAMPTZ`,
@@ -37,14 +38,16 @@ const INCIDENT = [
     "host.hostname" VARCHAR, "process.name" VARCHAR, "event.action" VARCHAR, "event.outcome" VARCHAR,
     "package.name" VARCHAR, "package.version" VARCHAR, "package.architecture" VARCHAR,
     "source.port" INTEGER, "destination.ip" VARCHAR, "destination.port" INTEGER, "network.transport" VARCHAR, "network.direction" VARCHAR, "network.bytes" BIGINT, "network.packets" BIGINT, "rule.name" VARCHAR, "cloud.project.id" VARCHAR, "cloud.instance.id" VARCHAR, "cloud.instance.name" VARCHAR, "service.name" VARCHAR, "error.message" VARCHAR, "gcp.audit.resource_name" VARCHAR, "gcp.bigquery.query" VARCHAR, "gcp.bigquery.referenced_tables" VARCHAR, "gcp.bigquery.destination_table" VARCHAR, "gcp.bigquery.output_rows" BIGINT, "gcp.bigquery.processed_bytes" BIGINT,
-    "kubernetes.namespace" VARCHAR, "kubernetes.pod.name" VARCHAR, "kubernetes.container.name" VARCHAR, "ir.url.base64" VARCHAR)`,
+    "kubernetes.namespace" VARCHAR, "kubernetes.pod.name" VARCHAR, "kubernetes.container.name" VARCHAR, "ir.url.base64" VARCHAR,
+    "ir.attack.type" VARCHAR, "ir.attack.rule" VARCHAR, "ir.attacker" VARCHAR)`,
   // incident DBs created before the error / system log parsers; inserts name their columns, so the order does not matter
   ...[`"log.level" VARCHAR`, `"process.pid" INTEGER`, `"log.origin.file.name" VARCHAR`, `"log.origin.file.line" INTEGER`,
     `"host.hostname" VARCHAR`, `"process.name" VARCHAR`, `"event.action" VARCHAR`, `"event.outcome" VARCHAR`,
     `"package.name" VARCHAR`, `"package.version" VARCHAR`, `"package.architecture" VARCHAR`,
     // cloud log exports (gcp.ts)
     `"source.port" INTEGER`, `"destination.ip" VARCHAR`, `"destination.port" INTEGER`, `"network.transport" VARCHAR`, `"network.direction" VARCHAR`, `"network.bytes" BIGINT`, `"network.packets" BIGINT`, `"rule.name" VARCHAR`, `"cloud.project.id" VARCHAR`, `"cloud.instance.id" VARCHAR`, `"cloud.instance.name" VARCHAR`, `"service.name" VARCHAR`, `"error.message" VARCHAR`, `"gcp.audit.resource_name" VARCHAR`, `"gcp.bigquery.query" VARCHAR`, `"gcp.bigquery.referenced_tables" VARCHAR`, `"gcp.bigquery.destination_table" VARCHAR`, `"gcp.bigquery.output_rows" BIGINT`, `"gcp.bigquery.processed_bytes" BIGINT`,
-    `"kubernetes.namespace" VARCHAR`, `"kubernetes.pod.name" VARCHAR`, `"kubernetes.container.name" VARCHAR`, `"ir.url.base64" VARCHAR`].map((c) => `ALTER TABLE events ADD COLUMN IF NOT EXISTS ${c}`),
+    `"kubernetes.namespace" VARCHAR`, `"kubernetes.pod.name" VARCHAR`, `"kubernetes.container.name" VARCHAR`, `"ir.url.base64" VARCHAR`,
+    `"ir.attack.type" VARCHAR`, `"ir.attack.rule" VARCHAR`, `"ir.attacker" VARCHAR`].map((c) => `ALTER TABLE events ADD COLUMN IF NOT EXISTS ${c}`),
 ];
 
 const open = new Map<string, Promise<DuckDBInstance>>();

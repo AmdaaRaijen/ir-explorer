@@ -128,6 +128,24 @@ export function buildApp() {
     return reply.code(202).send({ id: jobId });
   });
 
+  app.get<{ Params: { id: string } }>("/api/incidents/:id/attackers", async (req, reply) => {
+    if (!(await rows(await catalogDb(), `SELECT 1 FROM incidents WHERE id = $1`, [req.params.id])).length) return reply.code(404).send({ error: "not found" });
+    const list = await rows<Record<string, any>>(await incidentDb(req.params.id),
+      `SELECT ip, attacks, rules, CAST(attack_events AS DOUBLE) AS attack_events, CAST(total_events AS DOUBLE) AS total_events,
+              strftime(first_seen AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS first_seen,
+              strftime(last_seen AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS last_seen
+       FROM attackers ORDER BY attack_events DESC, total_events DESC, ip`);
+    return list.map((r) => ({
+      ip: String(r.ip),
+      attacks: JSON.parse(String(r.attacks || "[]")) as string[],
+      rules: JSON.parse(String(r.rules || "[]")) as string[],
+      attack_events: Number(r.attack_events),
+      total_events: Number(r.total_events),
+      first_seen: r.first_seen ?? null,
+      last_seen: r.last_seen ?? null,
+    }));
+  });
+
   app.get<{ Params: { id: string } }>("/api/incidents/:id/jobs", async (req) =>
     rows(await catalogDb(), `SELECT * FROM jobs WHERE incident_id = $1 ORDER BY created_at DESC`, [req.params.id]));
 

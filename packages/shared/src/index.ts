@@ -14,6 +14,10 @@ export interface HostSummary extends Host { acquisitions: number; events: number
 export interface AcquisitionSummary extends Acquisition { files: number }
 export interface HostHealth { access_events: number; vhosts: number; files_with_content: number; files_listing_only: number }
 export interface IncidentDetail extends Incident { hosts: HostSummary[]; acquisitions: AcquisitionSummary[]; health: Record<string, HostHealth> }
+export interface AttackerSummary {
+  ip: string; attacks: string[]; rules: string[]; attack_events: number; total_events: number;
+  first_seen: string | null; last_seen: string | null;
+}
 
 export * from "./decode"; // extensionless: Turbopack does not map .js to .ts
 export * from "./acquisition";

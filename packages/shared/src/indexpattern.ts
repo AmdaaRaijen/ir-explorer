@@ -14,7 +14,7 @@ export function indexSuggestions(datasets: string[]): string[] {
   return ["*", ...src.filter((s) => fam.filter((d) => d.startsWith(s + ".")).length > 1).map((s) => `${s}.*`), ...fam.map((d) => `${d}*`)];
 }
 
-const WEB = ["source.ip", "http.request.method", "http.response.status_code", "http.response.body.bytes", "ir.code.symbol", "url.decoded"];
+const WEB = ["source.ip", "http.request.method", "http.response.status_code", "http.response.body.bytes", "ir.attack.type", "ir.code.symbol", "url.decoded"];
 const SYSTEM = ["host.hostname", "process.name", "event.action", "event.outcome", "user.name", "source.ip", "message"];
 /** table columns when the user has not picked any: by dataset family when the index holds one family, else dataset + message */
 const DEFAULT_COLS: [RegExp, string[]][] = [

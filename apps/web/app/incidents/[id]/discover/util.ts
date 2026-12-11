@@ -48,7 +48,8 @@ export function toggleTerm(q: string, field: string, value: string, negate = fal
 
 /** fixed widths for narrow columns; others share the rest */
 export const COL_WIDTH: Record<string, number> = {
-  "source.ip": 140, "http.request.method": 72, "http.response.status_code": 64, "http.response.body.bytes": 84, "ir.code.symbol": 250,
+  "source.ip": 180, "http.request.method": 72, "http.response.status_code": 64, "http.response.body.bytes": 84, "ir.code.symbol": 250,
+  "ir.attack.type": 130, "ir.attack.rule": 150, "ir.attacker": 90,
   "event.dataset": 130, "log.level": 80, "process.name": 110, "process.pid": 70, "event.action": 120, "event.outcome": 100, "user.name": 110,
   "host.hostname": 120, "ir.code.method": 80, "http.version": 60, "log.origin.file.line": 70,
 };

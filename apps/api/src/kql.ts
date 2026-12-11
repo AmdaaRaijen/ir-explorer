@@ -13,12 +13,14 @@ export const FIELDS: Record<string, FieldType> = {
   "package.name": "text", "package.version": "text", "package.architecture": "text",
   "source.port": "int", "destination.ip": "text", "destination.port": "int", "network.transport": "text", "network.direction": "text", "network.bytes": "bigint", "network.packets": "bigint", "rule.name": "text", "cloud.project.id": "text", "cloud.instance.id": "text", "cloud.instance.name": "text", "service.name": "text", "error.message": "text", "gcp.audit.resource_name": "text", "gcp.bigquery.query": "text", "gcp.bigquery.referenced_tables": "text", "gcp.bigquery.destination_table": "text", "gcp.bigquery.output_rows": "bigint", "gcp.bigquery.processed_bytes": "bigint",
   "kubernetes.namespace": "text", "kubernetes.pod.name": "text", "kubernetes.container.name": "text", "ir.url.base64": "text",
+  "ir.attack.type": "text", "ir.attack.rule": "text", "ir.attacker": "text",
 };
 
 export const ALIASES: Record<string, string> = {
   ip: "source.ip", status: "http.response.status_code", method: "http.request.method",
   ua: "user_agent.original", url: "url.decoded", path: "url.path",
   code: "ir.code.symbol", "code.method": "ir.code.method",
+  attack: "ir.attack.type", "attack.rule": "ir.attack.rule", attacker: "ir.attacker",
 };
 
 export class KqlError extends Error {

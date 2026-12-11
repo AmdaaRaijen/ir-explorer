@@ -1,5 +1,5 @@
 "use client";
-import type { IncidentDetail, Job } from "@ir/shared";
+import type { AttackerSummary, IncidentDetail, Job } from "@ir/shared";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
@@ -20,10 +20,17 @@ export default function IncidentPage() {
   const [inc, setInc] = useState<IncidentDetail | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [vhosts, setVhosts] = useState<VhostRow[]>([]);
+  const [attackers, setAttackers] = useState<AttackerSummary[]>([]);
   const [down, setDown] = useState(false);
   const load = useCallback(async () => {
-    const [a, b, c] = await Promise.all([api<IncidentDetail>(`/api/incidents/${id}`), api<Job[]>(`/api/incidents/${id}/jobs`), api<VhostRow[]>(`/api/incidents/${id}/vhosts`)]);
+    const [a, b, c, d] = await Promise.all([
+      api<IncidentDetail>(`/api/incidents/${id}`),
+      api<Job[]>(`/api/incidents/${id}/jobs`),
+      api<VhostRow[]>(`/api/incidents/${id}/vhosts`),
+      api<AttackerSummary[]>(`/api/incidents/${id}/attackers`),
+    ]);
     if (c.ok) setVhosts(c.data);
+    if (d.ok) setAttackers(d.data);
     setDown(!a.ok && !!a.err.down);
     if (a.ok) setInc(a.data);
     if (b.ok) setJobs(b.data);
@@ -58,6 +65,7 @@ export default function IncidentPage() {
         <div className="stat"><div className="l">Files</div><div className="v">{num(inc.acquisitions.reduce((s, a) => s + a.files, 0))}</div></div>
         <div className="stat"><div className="l">Events</div><div className="v">{num(inc.hosts.reduce((s, h) => s + h.events, 0))}</div></div>
         <div className="stat"><div className="l">Virtual hosts</div><div className="v">{num(vhosts.length)}</div></div>
+        <div className="stat"><div className="l">Attacker IPs</div><div className={`v${attackers.length ? " warn" : ""}`}>{num(attackers.length)}</div></div>
       </div>
 
       <Acquisition inc={inc} />
@@ -81,6 +89,38 @@ export default function IncidentPage() {
         </tbody>
       </table>
 
+      <h2>Detected attackers</h2>
+      {attackers.length > 0 && (
+        <div className="row" style={{ marginBottom: 6 }}>
+          <Link className="btn sm" href={`/incidents/${id}/discover?all=1&q=${encodeURIComponent("attacker:true")}`}><Icon name="search" size={12} />All attacker activity</Link>
+          <Link className="btn sm ghost" href={`/incidents/${id}/discover?all=1&q=${encodeURIComponent("attack:*")}`}><Icon name="filter" size={12} />Attack events only</Link>
+          <small>Every IP that triggers a detection rule is marked as an attacker across all its events.</small>
+        </div>
+      )}
+      <table className="t">
+        <thead><tr><th>Source IP</th><th>Detected attacks</th><th className="num">Attack events</th><th className="num">All IP events</th><th>Window (UTC)</th><th style={{ width: 1 }} /></tr></thead>
+        <tbody>
+          {attackers.map((a) => (
+            <tr key={a.ip}>
+              <td className="mono">{a.ip}</td>
+              <td>
+                <span className="row" style={{ gap: 4 }} title={`Rules: ${a.rules.join(", ")}`}>
+                  {a.attacks.map((t) => <Badge key={t} kind="err">{t}</Badge>)}
+                </span>
+              </td>
+              <td className="num mono">{num(a.attack_events)}</td>
+              <td className="num mono">{num(a.total_events)}</td>
+              <td className="mono">{a.first_seen ? `${a.first_seen.slice(0, 19).replace("T", " ")} → ${a.last_seen?.slice(0, 19).replace("T", " ") ?? ""}` : "-"}</td>
+              <td style={{ whiteSpace: "nowrap" }}>
+                <Link className="btn sm ghost" href={`/incidents/${id}/discover?all=1&q=${encodeURIComponent(`source.ip:"${a.ip}"`)}`}><Icon name="search" size={12} />Track IP</Link>
+                <Link className="btn sm ghost" href={`/incidents/${id}/discover?all=1&q=${encodeURIComponent(`source.ip:"${a.ip}" AND attack:*`)}`}><Icon name="filter" size={12} />Attacks</Link>
+              </td>
+            </tr>
+          ))}
+          {attackers.length === 0 && <tr><td colSpan={6} className="empty">No attack patterns detected yet.</td></tr>}
+        </tbody>
+      </table>
+
       <h2>Acquisitions</h2>
       <table className="t">
         <thead><tr><th>Host</th><th>Kind</th><th>Acquired at</th><th className="num">Files</th></tr></thead>
@@ -97,7 +137,7 @@ export default function IncidentPage() {
 
       <h2>Virtual hosts</h2>
       <div className="row" style={{ marginBottom: 6 }}>
-        <button className="btn" onClick={rerunResolver} title="Re-parse the Apache config and resolve every request to a file again"><Icon name="refresh" />Re-run resolver</button>
+        <button className="btn" onClick={rerunResolver} title="Re-parse the web server config, resolve requests to files, and re-run attack detection"><Icon name="refresh" />Re-run resolver &amp; detection</button>
         <small>Runs automatically after each import.</small>
       </div>
       <table className="t">

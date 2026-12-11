@@ -66,9 +66,9 @@ describe("MCP protocol", () => {
 describe("MCP tools on the fixture", () => {
   it("incidents, hosts, search (same results as REST, stable links), aggregate, bad KQL as a tool error", async () => {
     const { app, call } = await setup();
-    expect(await call("list_incidents")).toMatchObject([{ id: "mcp", hosts: 1, events: 84, min: expect.any(String), max: expect.any(String) }]);
+    expect(await call("list_incidents")).toMatchObject([{ id: "mcp", hosts: 1, events: 120, min: expect.any(String), max: expect.any(String) }]);
     const [h] = await call("list_hosts", { incident: "mcp" });
-    expect(h).toMatchObject({ hostname: "WEB01", timezone: "+07:00", events: 84 });
+    expect(h).toMatchObject({ hostname: "WEB01", timezone: "+07:00", events: 120 });
     expect(h.acquisitions.length).toBe(8);
 
     const s = await call("search_events", { incident: "mcp", query: "status:404", host: "WEB01", limit: 5 });

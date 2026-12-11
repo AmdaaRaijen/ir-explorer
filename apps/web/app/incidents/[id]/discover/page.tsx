@@ -2,7 +2,7 @@
 import type { EventRow, FieldsResult, HistogramResult, Host, IndicesResult, SearchResult, TopResult } from "@ir/shared";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { ApiDown, Skeleton } from "../../../components/Bits";
+import { ApiDown, Badge, Skeleton } from "../../../components/Bits";
 import Icon from "../../../components/Icon";
 import { api, type ApiError } from "../../../lib/api";
 import CodeLink from "./CodeLink";
@@ -295,6 +295,11 @@ function Discover() {
     const v = r[name];
     if (name === "ir.code.symbol") return <td key={name}><CodeLink row={r} incident={id} /></td>;
     if (v === null || v === undefined || v === "") return <td key={name} className="muted">-</td>;
+    if (name === "ir.attack.type") return <td key={name} title={String(r["ir.attack.rule"] ?? v)}><Badge kind="err">{String(v)}</Badge></td>;
+    if (name === "ir.attacker") return <td key={name}><Badge kind="warn">attacker</Badge></td>;
+    if (name === "source.ip" && r["ir.attacker"] === "true") {
+      return <td key={name} title={`${String(v)} (noted attacker IP)`}><span className="codecell"><span className="lbl">{String(v)}</span><Badge kind="err">attacker</Badge></span></td>;
+    }
     if (name === "http.response.status_code") return <td key={name} className="right"><span className={`chip ${statusClass(v)}`}>{String(v)}</span></td>;
     const t = typeOf.get(name);
     if (t === "bigint") return <td key={name} className="right">{Number(v).toLocaleString("en-US")}</td>;
