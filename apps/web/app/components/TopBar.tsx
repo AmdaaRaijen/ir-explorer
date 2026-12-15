@@ -52,6 +52,9 @@ export default function TopBar() {
           ) : (
             <span aria-disabled="true" title="Import evidence first">Source</span>
           )}
+          <Link href={`/incidents/${id}/reports`} aria-current={path?.includes("/reports") ? "page" : undefined}>
+            <Icon name="sparkles" size={13} style={{ marginRight: 5 }} />AI Reports
+          </Link>
         </nav>
       )}
       <div className="spacer" />

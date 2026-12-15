@@ -11,8 +11,16 @@ import { parseIso } from "./kql.js";
 const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
-class ToolError extends Error {}
+export class ToolError extends Error {}
 type Args = Record<string, unknown>;
+
+export interface McpTool {
+  name: string;
+  description: string;
+  readOnly: boolean;
+  inputSchema: Record<string, unknown>;
+  run(a: Args): Promise<unknown>;
+}
 
 const str = (a: Args, k: string, required = false): string | undefined => {
   const v = a[k];
@@ -37,6 +45,21 @@ const compact = (o: Record<string, unknown>) => Object.fromEntries(Object.entrie
 const eventLink = (inc: string, id: unknown) => `/incidents/${inc}/events/${id}`;
 const sourceLink = (inc: string, host: string, p: string, line?: number | null) =>
   `/incidents/${inc}/source/${host}${p.split("/").filter(Boolean).map(encodeURIComponent).map((s) => "/" + s).join("")}${line ? `#L${line}` : ""}`;
+const discoverLink = (inc: string, sq: { q?: string; index?: string; cols?: string | null; host?: string; from?: string; to?: string; all?: boolean; sort?: string }) => {
+  const p = new URLSearchParams();
+  if (sq.q) p.set("q", sq.q);
+  if (sq.index) p.set("index", sq.index);
+  if (sq.cols) p.set("cols", sq.cols);
+  if (sq.host) p.set("host", sq.host);
+  if (sq.all) p.set("all", "1");
+  else {
+    if (sq.from) p.set("from", sq.from);
+    if (sq.to) p.set("to", sq.to);
+  }
+  if (sq.sort === "asc") p.set("sort", "asc");
+  const qs = p.toString();
+  return `/incidents/${inc}/discover${qs ? `?${qs}` : ""}`;
+};
 
 /**
  * Evidence (log lines, file content, names from the acquisition) is attacker-controlled: it goes back wrapped and marked as data.
@@ -54,14 +77,15 @@ const INDEX = S("dataset pattern(s) like in Kibana, comma-separated, * wildcard:
 const FROM = S("ISO date-time, inclusive");
 const TO = S("ISO date-time, inclusive");
 
-export function registerMcp(app: FastifyInstance) {
-  const get = async (url: string, query: Record<string, string | number | undefined> = {}) => {
-    const q = Object.fromEntries(Object.entries(query).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]));
-    const r = await app.inject({ method: "GET", url, query: q });
+export function createMcpTools(app: FastifyInstance): McpTool[] {
+  const callApi = async (method: "GET" | "POST", url: string, opts: { query?: Record<string, string | number | undefined>; payload?: unknown } = {}) => {
+    const query = opts.query ? Object.fromEntries(Object.entries(opts.query).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)])) : undefined;
+    const r = await app.inject({ method, url, query, payload: opts.payload as any });
     const body = r.headers["content-type"]?.toString().includes("json") ? r.json() : r.body;
     if (r.statusCode >= 400) throw new ToolError(typeof body === "object" && body?.error ? `${body.error}${body.position !== undefined && body.position !== null ? ` (at ${body.position})` : ""}` : `HTTP ${r.statusCode}`);
     return body;
   };
+  const get = (url: string, query: Record<string, string | number | undefined> = {}) => callApi("GET", url, { query });
   const hostId = async (inc: string, host: string) => {
     const [h] = await rows<{ id: string }>(await catalogDb(), `SELECT id FROM hosts WHERE incident_id = $1 AND (id = $2 OR hostname = $2) ORDER BY id LIMIT 1`, [inc, host]);
     if (!h) throw new ToolError(`unknown host ${host}`);
@@ -77,9 +101,10 @@ export function registerMcp(app: FastifyInstance) {
     return { q: str(a, "query") ?? "", index: str(a, "index"), from: str(a, "from"), to: str(a, "to"), host: host && (await hostId(inc, host)) };
   };
 
-  const tools: { name: string; description: string; inputSchema: Record<string, unknown>; run(a: Args): Promise<unknown> }[] = [
+  const tools: McpTool[] = [
     {
       name: "list_incidents",
+      readOnly: true,
       description: "List incidents: id, name, number of hosts and events, and the time range of the events.",
       inputSchema: { type: "object", properties: {} },
       run: async () => Promise.all((await get("/api/incidents")).map(async (i: any) => ({
@@ -88,6 +113,7 @@ export function registerMcp(app: FastifyInstance) {
     },
     {
       name: "list_hosts",
+      readOnly: true,
       description: "Hosts of an incident with their acquisitions, event counts, UTC offset and what was collected (vhosts, files with content).",
       inputSchema: { type: "object", properties: { incident: INC }, required: ["incident"] },
       run: async (a) => {
@@ -101,6 +127,7 @@ export function registerMcp(app: FastifyInstance) {
     },
     {
       name: "search_events",
+      readOnly: true,
       description: "Search log events (access, error, auth/syslog, audit) with KQL; newest first unless sort=asc. Each event has a stable link for reports. Page with `after` = the previous `next`.",
       inputSchema: {
         type: "object", required: ["incident"],
@@ -114,6 +141,7 @@ export function registerMcp(app: FastifyInstance) {
     },
     {
       name: "aggregate",
+      readOnly: true,
       description: "Aggregate events matching a KQL query: kind=terms gives the top 10 values of a field with counts; kind=histogram gives event counts per time bucket.",
       inputSchema: {
         type: "object", required: ["incident", "kind"],
@@ -130,6 +158,7 @@ export function registerMcp(app: FastifyInstance) {
     },
     {
       name: "event_context",
+      readOnly: true,
       description: "The raw lines around an event in its log file (same file, by line number), to see what happened just before and after.",
       inputSchema: { type: "object", required: ["incident", "event_id"], properties: { incident: INC, event_id: S("event id"), before: S("lines before, default 10, max 200", "integer"), after: S("lines after, default 10, max 200", "integer") } },
       run: async (a) => {
@@ -144,6 +173,7 @@ export function registerMcp(app: FastifyInstance) {
     },
     {
       name: "resolve_request",
+      readOnly: true,
       description: "Where the code for an event is: file, line, symbol and how it was found (exact, route, guess, missing = not in any acquisition), with the file's mtime and whether it changed after the event.",
       inputSchema: { type: "object", required: ["incident", "event_id"], properties: { incident: INC, event_id: S("event id") } },
       run: async (a) => {
@@ -160,6 +190,7 @@ export function registerMcp(app: FastifyInstance) {
     },
     {
       name: "list_dir",
+      readOnly: true,
       description: "Entries of a directory on a host as acquired (files only in the listing have has_content=false), with owner, mode, mtime, atime, ctime.",
       inputSchema: { type: "object", required: ["incident", "host", "path"], properties: { incident: INC, host: HOST, path: S("absolute server path, e.g. /var/www/html") } },
       run: async (a) => {
@@ -170,6 +201,7 @@ export function registerMcp(app: FastifyInstance) {
     },
     {
       name: "read_file",
+      readOnly: true,
       description: "Read lines of an acquired file (text up to 5 MB). Lines are numbered from 1; at most 2000 lines per call.",
       inputSchema: { type: "object", required: ["incident", "host", "path"], properties: { incident: INC, host: HOST, path: S("absolute server path"), start_line: S("default 1", "integer"), end_line: S("default start_line + 499", "integer") } },
       run: async (a) => {
@@ -187,6 +219,7 @@ export function registerMcp(app: FastifyInstance) {
     },
     {
       name: "file_timeline",
+      readOnly: true,
       description: "Files and directories whose mtime, ctime or atime (server times from the acquisition) falls in [from, to], most recent change first. Finds dropped webshells and edited files.",
       inputSchema: { type: "object", required: ["incident", "from", "to"], properties: { incident: INC, from: FROM, to: TO, host: HOST, limit: S("default 200, max 1000", "integer") } },
       run: async (a) => {
@@ -209,6 +242,7 @@ export function registerMcp(app: FastifyInstance) {
     },
     {
       name: "requests_to_file",
+      readOnly: true,
       description: "Requests the resolver linked to a file: count, first and last seen, top source IPs, status codes, and a KQL query to list them with search_events.",
       inputSchema: { type: "object", required: ["incident", "host", "path"], properties: { incident: INC, host: HOST, path: S("absolute server path") } },
       run: async (a) => {
@@ -216,7 +250,85 @@ export function registerMcp(app: FastifyInstance) {
         return get(`/api/incidents/${inc}/files/${await fileId(inc, await hostId(inc, str(a, "host", true)!), str(a, "path", true)!)}/requests`);
       },
     },
+    {
+      name: "list_attackers",
+      readOnly: true,
+      description: "Detected attacker IPs with attack categories, matched rules, attack/total event counts, and first/last seen timestamps.",
+      inputSchema: {
+        type: "object", required: ["incident"],
+        properties: { incident: INC, q: S("optional IP substring filter"), limit: S("max rows, default 25, max 100", "integer") },
+      },
+      run: async (a) => {
+        const inc = incident(a);
+        return get(`/api/incidents/${inc}/attackers`, { q: str(a, "q"), limit: int(a, "limit", 25, 1, 100) });
+      },
+    },
+    {
+      name: "list_vhosts",
+      readOnly: true,
+      description: "Active web server virtual hosts (Apache/nginx): server_name, aliases, document_root, access_logs, config file:line.",
+      inputSchema: { type: "object", required: ["incident"], properties: { incident: INC } },
+      run: async (a) => get(`/api/incidents/${incident(a)}/vhosts`),
+    },
+    {
+      name: "list_saved_queries",
+      readOnly: true,
+      description: "List saved Discover searches for this incident and global saved searches.",
+      inputSchema: { type: "object", required: ["incident"], properties: { incident: INC } },
+      run: async (a) => {
+        const inc = incident(a);
+        const list = await get(`/api/incidents/${inc}/queries`);
+        return list.map((sq: any) => ({ ...sq, link: discoverLink(inc, sq) }));
+      },
+    },
+    {
+      name: "create_saved_query",
+      readOnly: false,
+      description: "Save a Discover search (KQL, index pattern, columns, host, time range, sort) so analysts can open it with one click. Returns the saved query with its Discover link.",
+      inputSchema: {
+        type: "object", required: ["incident", "name"],
+        properties: {
+          incident: INC,
+          name: S("short descriptive name (1-120 chars), e.g. 'Attacker 203.0.113.5 - Webshell Access'"),
+          query: KQL,
+          index: INDEX,
+          cols: S("optional comma-separated columns to display, e.g. 'source.ip,http.request.method,url.decoded,http.response.status_code,ir.code.symbol'"),
+          host: HOST,
+          from: FROM,
+          to: TO,
+          all: S("set true to search across all time (recommended unless narrowing to a specific attack window)", "boolean"),
+          sort: S("desc (newest first, default) or asc (chronological)", "string", { enum: ["desc", "asc"] }),
+          global: S("set true only for reusable cross-incident hunting queries (omits host)", "boolean"),
+        },
+      },
+      run: async (a) => {
+        const inc = incident(a);
+        const isGlobal = a.global === true;
+        const rawHost = str(a, "host");
+        const resolvedHost = !isGlobal && rawHost ? await hostId(inc, rawHost) : "";
+        const saved = await callApi("POST", `/api/incidents/${inc}/queries`, {
+          payload: {
+            name: str(a, "name", true),
+            global: isGlobal,
+            q: str(a, "query") ?? "",
+            index: str(a, "index") ?? "",
+            cols: str(a, "cols") ?? null,
+            host: resolvedHost,
+            from: str(a, "from") ?? "",
+            to: str(a, "to") ?? "",
+            all: a.all === true,
+            sort: str(a, "sort") ?? "desc",
+          },
+        });
+        return { ...saved, link: discoverLink(inc, saved) };
+      },
+    },
   ];
+  return tools;
+}
+
+export function registerMcp(app: FastifyInstance) {
+  const tools = createMcpTools(app);
   const byName = new Map(tools.map((t) => [t.name, t]));
 
   const result = (id: unknown, r: unknown) => ({ jsonrpc: "2.0", id, result: r });
@@ -251,7 +363,7 @@ export function registerMcp(app: FastifyInstance) {
       case "ping":
         return result(id, {});
       case "tools/list":
-        return result(id, { tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema, annotations: { readOnlyHint: true, openWorldHint: false } })) });
+        return result(id, { tools: tools.map(({ name, description, inputSchema, readOnly }) => ({ name, description, inputSchema, annotations: { readOnlyHint: readOnly, openWorldHint: false } })) });
       case "tools/call": {
         const t = byName.get(params?.name);
         if (!t) return error(id, -32602, `unknown tool ${params?.name}`);

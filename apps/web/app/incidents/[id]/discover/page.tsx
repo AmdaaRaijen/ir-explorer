@@ -1,5 +1,5 @@
 "use client";
-import type { EventRow, FieldsResult, HistogramResult, Host, IndicesResult, SavedQuery, SearchResult, TopResult } from "@ir/shared";
+import type { AgentModeKind, EventRow, FieldsResult, HistogramResult, Host, IndicesResult, SavedQuery, SearchResult, TopResult } from "@ir/shared";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { ApiDown, Badge, Skeleton } from "../../../components/Bits";
@@ -8,6 +8,7 @@ import { api, type ApiError } from "../../../lib/api";
 import CodeLink from "./CodeLink";
 import EventDetail from "./Detail";
 import Histogram from "./Histogram";
+import AgentPanel from "./AgentPanel";
 import SavedQueries from "./SavedQueries";
 import { defaultCols, indexSuggestions, matchIndex } from "@ir/shared";
 import { COL_WIDTH, TZS, addTerm, fmtTime, hasExists, hasTerm, isInternal, parseLocal, statusClass, toggleExists, toggleTerm, tzName } from "./util";
@@ -32,6 +33,11 @@ function Discover() {
   const tz = sp.get("tz") ?? "";
   const logScale = sp.get("log") === "1";
   const asc = sp.get("sort") === "asc"; // default newest first
+  const agentMode = sp.get("agent") === "1";
+  const rawAgentMode = sp.get("mode");
+  const initialAgentMode: AgentModeKind | undefined = rawAgentMode === "summary" || rawAgentMode === "ip" || rawAgentMode === "full" || rawAgentMode === "chat" ? rawAgentMode : undefined;
+  const initialAgentIp = sp.get("ip") ?? undefined;
+  const initialAgentView = sp.get("tab") === "mcp" ? "mcp" : undefined;
 
   // all view state lives in the URL. router.replace is async: until a replace lands, `sp` is the old URL, so two quick changes
   // (All data, then Search) would each start from it and the second would drop the first. Build on the last requested URL instead.
@@ -62,6 +68,7 @@ function Discover() {
   const [fields, setFields] = useState<Field[]>([]);
   const [indices, setIndices] = useState<IndicesResult["indices"]>([]);
   const [hosts, setHosts] = useState<Host[]>([]);
+  const [savedQueries, setSavedQueries] = useState<SavedQuery[]>([]);
   const [rows, setRows] = useState<EventRow[]>([]);
   const [total, setTotal] = useState<number | null>(null);
   const [next, setNext] = useState<string | null>(null);
@@ -93,9 +100,14 @@ function Discover() {
   const base = `/api/incidents/${id}/events`;
   const qs = (extra: Record<string, string> = {}) => new URLSearchParams({ q, index, from, to, host, ...extra }).toString();
 
+  const loadSaved = useCallback(() => {
+    api<SavedQuery[]>(`/api/incidents/${id}/queries`).then((r) => r.ok && setSavedQueries(r.data));
+  }, [id]);
+
   useEffect(() => {
     api<IndicesResult>(`${base}/indices`).then((r) => r.ok && setIndices(r.data.indices));
     api<{ hosts: Host[] }>(`/api/incidents/${id}`).then((r) => r.ok && setHosts(r.data.hosts));
+    loadSaved();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
@@ -346,7 +358,7 @@ function Discover() {
   };
 
   return (
-    <main>
+    <main className="discover-main" data-agent={agentMode ? "1" : undefined}>
       <div className="qrow">
         <form onSubmit={(e) => { e.preventDefault(); setParams({ ...indexPatch(indexDraft), q: draft }); }} className="qbar" role="search">
           <input className="input mono idx-in" value={indexDraft} onChange={(e) => setIndexDraft(e.target.value)} onBlur={() => commitIndex(indexDraft)}
@@ -363,6 +375,8 @@ function Discover() {
         <SavedQueries
           incidentId={id}
           hosts={hosts}
+          items={savedQueries}
+          setItems={setSavedQueries}
           current={{
             q: draft,
             index: indexDraft.trim() === "*" ? "" : indexDraft.trim(),
@@ -375,7 +389,23 @@ function Discover() {
           }}
           onApply={applySaved}
         />
+        <button type="button" className={`btn agent-toggle${agentMode ? " active" : ""}`} aria-pressed={agentMode}
+          onClick={() => setParams({ agent: agentMode ? "" : "1" })} title="Toggle AI Agent investigation mode">
+          <Icon name="sparkles" size={14} />AI Agent
+        </button>
       </div>
+      {agentMode && (
+        <AgentPanel
+          incidentId={id}
+          savedQueries={savedQueries}
+          initialMode={initialAgentMode}
+          initialIp={initialAgentIp}
+          initialView={initialAgentView}
+          onSavedRefresh={loadSaved}
+          onApplySaved={applySaved}
+          onClose={() => setParams({ agent: "", mode: "", ip: "", tab: "" })}
+        />
+      )}
       <div className="hint">
         index <code>{index || "*"}</code>:{" "}
         {matched.length === 0 ? "no dataset matches" : (

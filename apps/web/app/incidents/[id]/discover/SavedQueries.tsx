@@ -1,6 +1,6 @@
 "use client";
 import type { Host, SavedQuery } from "@ir/shared";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import Icon from "../../../components/Icon";
 import { api } from "../../../lib/api";
 
@@ -18,12 +18,13 @@ export interface DiscoverState {
 interface Props {
   incidentId: string;
   hosts: Host[];
+  items: SavedQuery[];
+  setItems: Dispatch<SetStateAction<SavedQuery[]>>;
   current: DiscoverState;
   onApply: (sq: SavedQuery) => void;
 }
 
-export default function SavedQueries({ incidentId, hosts, current, onApply }: Props) {
-  const [items, setItems] = useState<SavedQuery[]>([]);
+export default function SavedQueries({ incidentId, hosts, items, setItems, current, onApply }: Props) {
   const [open, setOpen] = useState<"save" | "list" | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -38,12 +39,7 @@ export default function SavedQueries({ incidentId, hosts, current, onApply }: Pr
   const active = useMemo(() => items.find((i) => i.id === activeId) ?? null, [items, activeId]);
   const hostName = useMemo(() => new Map(hosts.map((h) => [h.id, h.hostname])), [hosts]);
 
-  useEffect(() => {
-    let stop = false;
-    setActiveId(null);
-    api<SavedQuery[]>(base).then((r) => { if (!stop && r.ok) setItems(r.data); });
-    return () => { stop = true; };
-  }, [base]);
+  useEffect(() => { setActiveId(null); }, [incidentId]);
 
   useEffect(() => {
     if (!open) return;

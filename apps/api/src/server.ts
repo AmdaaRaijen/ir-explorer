@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
+import { registerAgent } from "./agent.js";
 import { catalogDb, closeDbs, incidentCache, incidentDb, rows } from "./db.js";
 import { registerDiscover } from "./discover.js";
 import { registerMcp } from "./mcp.js";
@@ -26,6 +27,7 @@ export function buildApp() {
   registerSource(app);
   registerUploads(app);
   registerMcp(app);
+  registerAgent(app);
   app.get("/api/health", async () => ({ ok: true }));
 
   // the acquisition script, always as a download (never rendered), with its hash so people can verify the copy they carry to the server

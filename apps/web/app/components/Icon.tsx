@@ -29,6 +29,9 @@ const PATHS = {
   columns: "M2.5 2.5h11v11h-11zM6.5 2.5v11M10 2.5v11",
   bookmark: "M4 2.5h8a1 1 0 0 1 1 1v10.5l-5-3-5 3V3.5a1 1 0 0 1 1-1Z",
   trash: "M3 4.5h10M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4.5 4.5l.5 9a1 1 0 0 0 1 1h4a1 1 0 0 0 1-1l.5-9",
+  sparkles: "M8 1.5 9.6 6.4 14.5 8 9.6 9.6 8 14.5 6.4 9.6 1.5 8 6.4 6.4Z",
+  settings: "M8 10.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5ZM8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1",
+  terminal: "M2.5 3.5h11v9h-11zM5 6.5 7 8 5 9.5M8.5 9.5H11",
 } as const;
 
 export type IconName = keyof typeof PATHS;

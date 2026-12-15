@@ -20,6 +20,9 @@ const CATALOG = [
   `CREATE TABLE IF NOT EXISTS jobs(id VARCHAR PRIMARY KEY, incident_id VARCHAR NOT NULL, kind VARCHAR NOT NULL, status VARCHAR NOT NULL, progress INTEGER NOT NULL DEFAULT 0, error VARCHAR, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), finished_at TIMESTAMPTZ, log VARCHAR)`,
   // incident_id NULL = global (shared across all incidents)
   `CREATE TABLE IF NOT EXISTS saved_queries(id VARCHAR PRIMARY KEY, incident_id VARCHAR, name VARCHAR NOT NULL, q VARCHAR NOT NULL DEFAULT '', index_pattern VARCHAR NOT NULL DEFAULT '', cols VARCHAR, host VARCHAR NOT NULL DEFAULT '', time_from VARCHAR NOT NULL DEFAULT '', time_to VARCHAR NOT NULL DEFAULT '', all_time BOOLEAN NOT NULL DEFAULT false, sort VARCHAR NOT NULL DEFAULT 'desc', created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
+  // team-shared AI provider config (single row id='default') and saved agent analysis reports
+  `CREATE TABLE IF NOT EXISTS ai_settings(id VARCHAR PRIMARY KEY, provider VARCHAR NOT NULL DEFAULT 'openai', model VARCHAR NOT NULL DEFAULT 'gpt-4o-mini', base_url VARCHAR NOT NULL DEFAULT '', api_key VARCHAR NOT NULL DEFAULT '', updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
+  `CREATE TABLE IF NOT EXISTS agent_runs(id VARCHAR PRIMARY KEY, incident_id VARCHAR NOT NULL, mode VARCHAR NOT NULL, title VARCHAR NOT NULL, prompt VARCHAR NOT NULL, markdown VARCHAR NOT NULL, saved_query_ids VARCHAR NOT NULL DEFAULT '[]', steps VARCHAR NOT NULL DEFAULT '[]', created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
 ];
 
 const INCIDENT = [

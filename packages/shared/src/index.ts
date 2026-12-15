@@ -46,3 +46,33 @@ export interface SavedQuery {
   sort: "asc" | "desc";
   created_at: string;
 }
+
+export type AiProvider = "openai" | "anthropic" | "gemini";
+export type AgentModeKind = "summary" | "ip" | "full" | "chat";
+
+export interface AgentConfigPublic {
+  provider: AiProvider;
+  model: string;
+  base_url: string;
+  configured: boolean;
+  key_hint: string | null;
+}
+
+export interface AgentStep {
+  tool: string;
+  args: Record<string, unknown>;
+  ok: boolean;
+  summary?: string;
+}
+
+export interface AgentRunRecord {
+  id: string;
+  incident_id: string;
+  mode: AgentModeKind;
+  title: string;
+  prompt: string;
+  markdown: string;
+  saved_query_ids: string[];
+  steps: AgentStep[];
+  created_at: string;
+}

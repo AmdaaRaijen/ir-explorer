@@ -1,5 +1,5 @@
 "use client";
-import type { AttackersResult, IncidentDetail, Job } from "@ir/shared";
+import type { AgentConfigPublic, AgentRunRecord, AttackersResult, IncidentDetail, Job } from "@ir/shared";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -21,6 +21,8 @@ export default function IncidentPage() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [vhosts, setVhosts] = useState<VhostRow[]>([]);
   const [attackers, setAttackers] = useState<AttackersResult>({ rows: [], total: 0, total_all: 0, page: 1, limit: 10 });
+  const [aiCfg, setAiCfg] = useState<AgentConfigPublic | null>(null);
+  const [aiRuns, setAiRuns] = useState<AgentRunRecord[]>([]);
   const [attackerQ, setAttackerQ] = useState("");
   const [attackerPage, setAttackerPage] = useState(1);
   const [down, setDown] = useState(false);
@@ -43,6 +45,8 @@ export default function IncidentPage() {
       }),
       api<Job[]>(`/api/incidents/${id}/jobs`).then((b) => { if (b.ok) setJobs(b.data); }),
       api<VhostRow[]>(`/api/incidents/${id}/vhosts`).then((c) => { if (c.ok) setVhosts(c.data); }),
+      api<AgentConfigPublic>("/api/agent/config").then((e) => { if (e.ok) setAiCfg(e.data); }),
+      api<AgentRunRecord[]>(`/api/incidents/${id}/agent/runs`).then((f) => { if (f.ok) setAiRuns(f.data); }),
       loadAttackers(q, page),
     ]);
   }, [id, loadAttackers]);
@@ -96,6 +100,46 @@ export default function IncidentPage() {
         <div className="stat"><div className="l">Virtual hosts</div><div className="v">{num(vhosts.length)}</div></div>
         <div className="stat"><div className="l">Attacker IPs</div><div className={`v${attackers.total_all ? " warn" : ""}`}>{num(attackers.total_all)}</div></div>
       </div>
+
+      <section className="ai-card" aria-label="AI Investigation Assistant">
+        <div className="ai-card-top">
+          <div>
+            <div className="row" style={{ gap: 8 }}>
+              <span className="ai-card-title"><Icon name="sparkles" size={15} />AI Investigation Assistant</span>
+              {aiCfg && (
+                <span className="ai-card-status">
+                  <span className="dot" style={{ color: aiCfg.configured ? "var(--ok)" : "var(--warn)" }} aria-hidden />
+                  {aiCfg.configured ? `${aiCfg.provider} · ${aiCfg.model}` : "API key or MCP ready"}
+                </span>
+              )}
+            </div>
+            <small className="ai-card-desc">
+              Generate attack summaries, investigate attacker IPs with auto-saved Discover searches, or build a full 4-section Markdown IR report — using your AI API key or built-in MCP.
+            </small>
+          </div>
+          <div className="row" style={{ gap: 6 }}>
+            <Link className="btn sm ai-btn" href={`/incidents/${id}/discover?agent=1&mode=summary`}><Icon name="sparkles" size={12} />Attack Summary</Link>
+            <Link className="btn sm" href={`/incidents/${id}/discover?agent=1&mode=ip`}>Investigate IP</Link>
+            <Link className="btn sm" href={`/incidents/${id}/discover?agent=1&mode=full`}>Full IR Report</Link>
+            <Link className="btn sm ghost" href={`/incidents/${id}/discover?agent=1&tab=mcp`}><Icon name="terminal" size={12} />MCP</Link>
+            <Link className="btn sm" href={`/incidents/${id}/reports`}>
+              <Icon name="file" size={12} />Reports{aiRuns.length > 0 ? ` (${aiRuns.length})` : ""}
+            </Link>
+          </div>
+        </div>
+        {aiRuns.length > 0 && (
+          <div className="ai-card-runs">
+            <small>Recent AI reports:</small>
+            {aiRuns.slice(0, 3).map((r) => (
+              <Link key={r.id} className="ai-run-link" href={`/incidents/${id}/reports?run=${encodeURIComponent(r.id)}`}>
+                <Badge kind="info">{r.mode}</Badge>
+                <span className="ai-run-title">{r.title}</span>
+                <span className="mono muted">{r.created_at.slice(0, 16).replace("T", " ")}</span>
+              </Link>
+            ))}
+          </div>
+        )}
+      </section>
 
       <Acquisition inc={inc} />
 
@@ -167,6 +211,7 @@ export default function IncidentPage() {
               <td style={{ whiteSpace: "nowrap" }}>
                 <Link className="btn sm ghost" href={`/incidents/${id}/discover?all=1&q=${encodeURIComponent(`source.ip:"${a.ip}"`)}`}><Icon name="search" size={12} />Track IP</Link>
                 <Link className="btn sm ghost" href={`/incidents/${id}/discover?all=1&q=${encodeURIComponent(`source.ip:"${a.ip}" AND attack:*`)}`}><Icon name="filter" size={12} />Attacks</Link>
+                <Link className="btn sm ghost ai-inline" href={`/incidents/${id}/discover?agent=1&mode=ip&ip=${encodeURIComponent(a.ip)}`} title={`Investigate ${a.ip} with AI Agent`}><Icon name="sparkles" size={12} />Ask AI</Link>
               </td>
             </tr>
           ))}

@@ -36,8 +36,13 @@ describe("MCP protocol", () => {
     expect((await rpc("initialize", { protocolVersion: "1999-01-01" })).json().result.protocolVersion).toBe("2025-11-25");
     expect((await rpc("ping")).json()).toEqual({ jsonrpc: "2.0", id: 3, result: {} });
     const tools = (await rpc("tools/list")).json().result.tools;
-    expect(tools.map((t: any) => t.name)).toEqual(["list_incidents", "list_hosts", "search_events", "aggregate", "event_context", "resolve_request", "list_dir", "read_file", "file_timeline", "requests_to_file"]);
-    expect(tools.every((t: any) => t.annotations.readOnlyHint && t.inputSchema.type === "object")).toBe(true);
+    expect(tools.map((t: any) => t.name)).toEqual([
+      "list_incidents", "list_hosts", "search_events", "aggregate", "event_context",
+      "resolve_request", "list_dir", "read_file", "file_timeline", "requests_to_file",
+      "list_attackers", "list_vhosts", "list_saved_queries", "create_saved_query",
+    ]);
+    expect(tools.every((t: any) => t.inputSchema.type === "object")).toBe(true);
+    expect(tools.filter((t: any) => !t.annotations.readOnlyHint).map((t: any) => t.name)).toEqual(["create_saved_query"]);
     const note = await app.inject({ method: "POST", url: "/mcp", payload: { jsonrpc: "2.0", method: "notifications/initialized" } });
     expect(note.statusCode).toBe(202);
     expect((await app.inject({ method: "GET", url: "/mcp" })).statusCode).toBe(405);
@@ -123,6 +128,17 @@ describe("MCP tools on the fixture", () => {
 
     const req = await call("requests_to_file", { incident: "mcp", host: "WEB01", path: "/var/www/html/shop/uploads/x.php" });
     expect(req.total).toBe(2); // the request and the PHP warning in error_log
+
+    const attackers = await call("list_attackers", { incident: "mcp" });
+    expect(attackers).toHaveProperty("rows");
+    const vhosts = await call("list_vhosts", { incident: "mcp" });
+    expect(vhosts.length).toBeGreaterThan(0);
+
+    const created = await call("create_saved_query", { incident: "mcp", name: "Webshell hits", query: "path:/uploads/x.php", host: "WEB01", all: true, sort: "asc" });
+    expect(created).toMatchObject({ name: "Webshell hits", q: "path:/uploads/x.php", all: true, sort: "asc" });
+    expect(created.link).toContain("/incidents/mcp/discover?");
+    const saved = await call("list_saved_queries", { incident: "mcp" });
+    expect(saved.map((x: any) => x.id)).toContain(created.id);
     await app.close();
   });
 });
