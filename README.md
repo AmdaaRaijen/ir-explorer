@@ -7,11 +7,12 @@ Incident response workbench for compromised web servers. Ingest the logs and sou
 ## What it does
 
 - **Ingest** an acquisition folder or an uploaded `.tar.gz`: Apache, nginx and Tomcat access logs; Apache, nginx and PHP error logs; Laravel and CodeIgniter app logs; secure/auth, syslog, auditd, wtmp/btmp, MySQL and yum logs; every other text file under `/var/log`. Each event keeps its exact source address (`acquisition + file + line_no`); unparsed lines are kept, never dropped.
-- **Discover**: KQL-subset search over ECS fields, histogram, top values, context lines, URL/base64/hex decoding.
+- **Discover**: KQL-subset search over ECS fields, histogram, top values, context lines, URL/base64/hex decoding, and **Saved queries** (per-incident or global, storing KQL, index pattern, columns, host, time range, and sort).
+- **AI Agent Mode & AI Reports Reader**: toggle **AI Agent** inside Discover (or launch from the **AI Investigation Assistant** card / attacker **Ask AI** buttons on the incident overview) to run **Attack Summary**, **Investigate IP** (auto-creates Discover saved searches for the target IP), **Full IR Report** (structured 4-section Markdown report with asset/attack surface, root cause, timeline, Mermaid attack-flow diagram, IoCs, MITRE ATT&CK mapping, impact assessment, recommendations, and saved searches per section), or **Ask Agent**. Supports **OpenAI / OpenAI-compatible** (OpenRouter, Ollama, vLLM), **Anthropic Claude**, and **Google Gemini** via a team-shared API key in the server DB (raw key is never returned to the browser), or zero-key usage through the built-in **MCP** tab with ready-to-copy client config and prompts. Generated reports (and any local `.md` file) can be read in the dedicated **AI Reports & Markdown Reader** (`/incidents/:id/reports`) with an automatic Table of Contents, Rendered/Raw toggle, Print/PDF, and one-click links to Discover saved searches.
 - **Resolve** each request to code: the active Apache or nginx config gives the vhost and DocumentRoot, then the request is matched to a file (`exact`), a framework route (`route`: CodeIgniter 3 + HMVC, Laravel, WordPress), the front controller (`guess`), or flagged as `missing` (2xx for a file no acquisition has). See [docs/resolver.md](docs/resolver.md) for the full support matrix (what resolves by language/framework, and what doesn't).
 - **Attack detection & attacker IP tracking**: runs automatically after import and resolve to tag signature attacks (`webshell`, `rce`, `sqli`, `path_traversal`, `ssrf`, `xss`, `sensitive_file`, `web_scan`) and behavioral attacks (404 scan bursts; SSH, MySQL and web login brute force) in `ir.attack.type` / `ir.attack.rule`. Every source IP that triggers a rule is tagged `ir.attacker:true` across all of its events and summarized on the incident overview with IP search, pagination, and one-click links into Discover (`attacker:true`, `attack:*`, or per-IP activity).
 - **Source view** with Monaco, linked both ways: request to line, file to every request that hit it.
-- **MCP** (`POST /mcp`): read-only tools for agents; every result is wrapped as untrusted evidence.
+- **MCP** (`POST /mcp`): tools for agents to inspect events, code resolution, files, attackers (`list_attackers`), vhosts (`list_vhosts`), and Discover saved searches (`list_saved_queries`, `create_saved_query`). Evidence remains strictly read-only and every tool result is wrapped as `<untrusted-evidence>`.
 - **Export** the current query as an Elasticsearch `_bulk` NDJSON body.
 
 ## Screenshots
@@ -69,7 +70,19 @@ Env: `PORT` (web), `API_PORT` (api), `API_URL` (web to api), `IR_DATA_DIR` (defa
 
 ## Connect an MCP client
 
-Point it at `http://<api host>:4000/mcp` (Streamable HTTP).
+Point your MCP client (Claude Desktop, Cursor, Windsurf, or any Streamable HTTP client) at `http://<api host>:4000/mcp`:
+
+```json
+{
+  "mcpServers": {
+    "ir-explorer": {
+      "url": "http://localhost:4000/mcp"
+    }
+  }
+}
+```
+
+Discover's **AI Agent → Use MCP** tab also provides ready-to-copy investigation prompts pre-filled with the current incident ID (Attack Summary, IP Investigation, and Full IR Report).
 
 ## Layout
 
