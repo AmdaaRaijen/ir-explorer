@@ -402,6 +402,53 @@ describe("Resolver", () => {
     for (let i = 0; i < 200; i++) await r.resolve(vhost(), `/index.php/settings/get_list/${i}`);
     expect(reads()).toBe(2); // routes.php + the controller
   });
+
+  it("custom PHP front controller (nginx SCRIPT_FILENAME): resolves router/sub-router routes, keeps direct files exact and unknown extensions missing", async () => {
+    const B = "/var/www/custom";
+    const ROUTER = [
+      "<?php",
+      "$uriPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';",
+      "if (str_starts_with($uriPath, '/api/') || $uriPath === '/api') {",
+      "    require __DIR__ . '/src/api.php';",
+      "    return true;",
+      "}",
+      "if ($uriPath === '/dashboard' || $uriPath === '/dashboard.html') { header('Location: /login'); }",
+      "$pages = ['/' => '/index.html', '/login' => '/login.html'];",
+      "if (isset($pages[$uriPath])) { readfile(__DIR__ . '/public' . $pages[$uriPath]); }",
+    ].join("\n");
+    const API = [
+      "<?php",
+      "if ($path === '/auth/login' && $method === 'POST') { echo 1; }",
+      "if (preg_match('#^/users/(\\d+)$#', $path, $m)) {",
+      "    if ($method === 'DELETE') { echo 2; }",
+      "}",
+    ].join("\n");
+    const { r, id, reads } = env([
+      [`${B}/router.php`, "f", ROUTER],
+      [`${B}/src/api.php`, "f", API],
+      [`${B}/public`, "d"],
+      [`${B}/public/index.html`, "f", "<h1>hi</h1>"],
+      [`${B}/public/assets/app.js`, "f", "console.log(1);"],
+      [`${B}/public/uploads/shell.php`, "f", "<?php system($_GET['c']);"],
+    ]);
+    const vh = vhost({ documentRoot: `${B}/public`, frontController: `${B}/router.php`, directoryIndex: ["index.html"] });
+    const RF = id(`${B}/router.php`), AF = id(`${B}/src/api.php`);
+    expect(await r.resolve(vh, "/", { method: "GET" })).toEqual({ fileId: RF, line: 8, symbol: "router.php", method: "route" });
+    expect(await r.resolve(vh, "/login", { method: "GET" })).toEqual({ fileId: RF, line: 8, symbol: "router.php", method: "route" });
+    expect(await r.resolve(vh, "/dashboard.html", { method: "GET" })).toEqual({ fileId: RF, line: 7, symbol: "router.php", method: "route" });
+    expect(await r.resolve(vh, "/api/auth/login", { method: "POST" })).toEqual({ fileId: AF, line: 2, symbol: "api.php", method: "route" });
+    expect(await r.resolve(vh, "/api/users/9", { method: "DELETE" })).toEqual({ fileId: AF, line: 4, symbol: "api.php", method: "route" });
+    expect(await r.resolve(vh, "/api/users/9", { method: "GET" })).toEqual({ fileId: AF, line: 3, symbol: "api.php", method: "route" });
+    // direct files under docroot stay exact; unknown file extensions stay missing (IoC)
+    expect(await r.resolve(vh, "/assets/app.js", { method: "GET" })).toEqual({ fileId: id(`${B}/public/assets/app.js`), line: 1, symbol: "app.js", method: "exact" });
+    expect(await r.resolve(vh, "/uploads/shell.php", { method: "GET" })).toEqual({ fileId: id(`${B}/public/uploads/shell.php`), line: 1, symbol: "shell.php", method: "exact" });
+    expect(await r.resolve(vh, "/uploads/deleted.php", { method: "GET" })).toEqual({ fileId: null, line: null, symbol: "deleted.php", method: "missing" });
+    // unmatched extension-less paths fall back to guess on the matching sub-router or front controller
+    expect(await r.resolve(vh, "/api/auth/login", { method: "GET" })).toEqual({ fileId: AF, line: 1, symbol: "api.php", method: "guess" });
+    expect(await r.resolve(vh, "/api/unknown", { method: "GET" })).toEqual({ fileId: AF, line: 1, symbol: "api.php", method: "guess" });
+    expect(await r.resolve(vh, "/unknown", { method: "GET" })).toEqual({ fileId: RF, line: 1, symbol: "router.php", method: "guess" });
+    expect(reads()).toBe(2); // router.php + src/api.php read once each
+  });
 });
 
 describe("resolver on the imported fixture", () => {

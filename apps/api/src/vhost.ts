@@ -14,6 +14,7 @@ export interface Vhost {
   errorLog: string | null;
   aliases: { url: string; path: string }[];
   directoryIndex: string[];
+  frontController?: string | null; // nginx location / fastcgi_param SCRIPT_FILENAME or try_files PHP fallback
   confFile: string;
   confLine: number;
   isDefault: boolean;
@@ -215,7 +216,7 @@ export async function parseNginx(hostId: string, fs: HostFs, start = "/etc/nginx
   if (!realFile(start, fs.files)) return [];
   const prefix = posix.dirname(start);
   type Frame = { name: string; args: string[]; v?: Vhost };
-  type Own = { logs: boolean; index: boolean; locRoot: boolean };
+  type Own = { logs: boolean; index: boolean; locRoot: boolean; scriptFront: string | null; tryFront: string | null };
   const vhosts: Vhost[] = [];
   const own = new Map<Vhost, Own>();
   const http: { logs: string[] | null; index: string[] | null } = { logs: null, index: null };
@@ -242,13 +243,25 @@ export async function parseNginx(hostId: string, fs: HostFs, start = "/etc/nginx
       else if (d === "access_log") { v.accessLogs.push(...log(args)); o.logs = true; }
       else if (d === "error_log" && args[0]) v.errorLog = resolveLogArg(args[0], prefix);
       else if (d === "index") { v.directoryIndex = args; o.index = true; }
-    } else if (top.name === "location" && (d === "root" || d === "alias") && args[0]) {
+    } else if (top.name === "location") {
       // prefix locations only: `location /x`, `location ^~ /x`, `location = /x`; regex ones (~, ~*) cannot be mapped to a directory
       const uri = top.args.length === 1 ? top.args[0] : ["^~", "="].includes(top.args[0]) ? top.args[1] : null;
       if (!uri || !uri.startsWith("/")) return;
-      const dir = posix.normalize(args[0]).replace(/(.)\/$/, "$1");
-      if (uri === "/" && d === "root") { v.documentRoot = dir; o.locRoot = true; }
-      else v.aliases.push({ url: uri, path: d === "alias" ? dir : posix.join(dir, uri) });
+      if ((d === "root" || d === "alias") && args[0]) {
+        const dir = posix.normalize(args[0]).replace(/(.)\/$/, "$1");
+        if (uri === "/" && d === "root") { v.documentRoot = dir; o.locRoot = true; }
+        else v.aliases.push({ url: uri, path: d === "alias" ? dir : posix.join(dir, uri) });
+      } else if (uri === "/" && d === "fastcgi_param" && args[0] === "SCRIPT_FILENAME" && args[1]) {
+        // literal absolute path or $document_root/<file>; dynamic vars ($request_filename, $fastcgi_script_name) are not a fixed front controller
+        if (args[1].startsWith("/") && !args[1].includes("$")) o.scriptFront = posix.normalize(args[1]);
+        else {
+          const m = /^\$document_root(\/[^$]+)$/.exec(args[1]);
+          if (m) o.scriptFront = `$docroot${m[1]}`;
+        }
+      } else if (uri === "/" && d === "try_files" && args.length >= 2) {
+        const last = args[args.length - 1].split("?")[0];
+        if (last.startsWith("/") && !last.includes("$") && /\.php$/i.test(last)) o.tryFront = last;
+      }
     }
   };
 
@@ -266,9 +279,9 @@ export async function parseNginx(hostId: string, fs: HostFs, start = "/etc/nginx
         const parent = stack[stack.length - 1];
         const frame: Frame = { name, args: words.slice(1).map((w) => w.t), v: parent?.v };
         if (name === "server" && parent?.name === "http") {
-          const v: Vhost = { id: "", serverName: "_", serverAliases: [], documentRoot: null, accessLogs: [], errorLog: null, aliases: [], directoryIndex: [], confFile: file, confLine: words[0].line, isDefault: false };
+          const v: Vhost = { id: "", serverName: "_", serverAliases: [], documentRoot: null, accessLogs: [], errorLog: null, aliases: [], directoryIndex: [], frontController: null, confFile: file, confLine: words[0].line, isDefault: false };
           vhosts.push(v);
-          own.set(v, { logs: false, index: false, locRoot: false });
+          own.set(v, { logs: false, index: false, locRoot: false, scriptFront: null, tryFront: null });
           frame.v = v;
         }
         stack.push(frame);
@@ -286,6 +299,12 @@ export async function parseNginx(hostId: string, fs: HostFs, start = "/etc/nginx
     const o = own.get(v)!;
     if (!o.logs) v.accessLogs = http.logs ?? ["/var/log/nginx/access.log"];
     if (!o.index) v.directoryIndex = http.index ?? ["index.html"];
+    const rawFront = o.scriptFront ?? (o.tryFront ? `$docroot${o.tryFront}` : null);
+    if (rawFront) {
+      v.frontController = rawFront.startsWith("$docroot")
+        ? (v.documentRoot ? posix.normalize(posix.join(v.documentRoot, rawFront.slice("$docroot".length))) : null)
+        : rawFront;
+    }
     v.id = hid(hostId, v.confFile, v.confLine);
   }
   return vhosts;

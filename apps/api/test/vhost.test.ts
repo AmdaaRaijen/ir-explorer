@@ -127,8 +127,23 @@ http {
       serverAliases: ["www.shop.example.test"], documentRoot: "/var/www/shop/public", // location / root wins over the server's
       accessLogs: ["/var/log/nginx/shop_access.log"], errorLog: "/var/log/nginx/shop_error.log", // syslog: has no file
       aliases: [{ url: "/static/", path: "/srv/static" }, { url: "/media", path: "/srv/media" }], // the regex location is not one
+      frontController: "/var/www/shop/public/index.php", // from location / try_files
       confFile: "/etc/nginx/sites-available/shop", confLine: 1,
     });
+  });
+
+  it("reads nginx frontController from location / SCRIPT_FILENAME or try_files, ignoring dynamic vars and other locations", async () => {
+    const v = await parseNginx("h", mem({
+      "/etc/nginx/nginx.conf": `http {\n  include /etc/nginx/sites-enabled/*;\n}\n`,
+      "/etc/nginx/sites-enabled/a.conf": `server {\n  server_name a.test;\n  root /var/www/a/public;\n  location ~ ^/uploads/.+\\.php$ { fastcgi_param SCRIPT_FILENAME $request_filename; }\n  location / {\n    include fastcgi_params;\n    fastcgi_param SCRIPT_FILENAME /var/www/a/router.php;\n  }\n}\n`,
+      "/etc/nginx/sites-enabled/b.conf": `server {\n  server_name b.test;\n  root /var/www/b/public;\n  location / { fastcgi_param SCRIPT_FILENAME $document_root/front.php; }\n}\n`,
+      "/etc/nginx/sites-enabled/c.conf": `server {\n  server_name c.test;\n  root /var/www/c;\n  location / { fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name; }\n}\n`,
+    }));
+    expect(v.map((x) => [x.serverName, x.frontController])).toEqual([
+      ["a.test", "/var/www/a/router.php"],
+      ["b.test", "/var/www/b/public/front.php"],
+      ["c.test", null],
+    ]);
   });
 
   it("logs go to their nginx server; an unmatched nginx log never falls back to Apache's default vhost", async () => {

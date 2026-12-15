@@ -3,6 +3,7 @@ import path from "node:path";
 import { catalogDb, clearIncidentCache, incidentDb, rows } from "./db.js";
 import { readEvidence } from "./roots.js";
 import { addRoute, classTraits, matchLaravel, packageProviders, parseLaravelRoutes, parsePsr4, phpImports, val, type LaravelRoute } from "./laravel.js";
+import { matchPhpRoute, parsePhpRouter, type PhpRoute } from "./phprouter.js";
 import { parseNginx, parseVhosts, vhostForLog, type Vhost } from "./vhost.js";
 
 const posix = path.posix;
@@ -113,6 +114,8 @@ const restVerbs = (s: string) => {
 
 interface Ci { app: string; root: string }
 type LaravelEntry = LaravelRoute & { ref: FileRef; uses: Map<string, string>; fileNs: string | null };
+type PhpEntry = PhpRoute & { ref: FileRef; file: string };
+interface PhpTable { routes: PhpEntry[]; subs: { prefix: string; path: string }[] }
 interface Hit { ref: FileRef; line: number; symbol: string }
 interface WpHooks { ajax: Map<string, Hit>; rest: { rx: RegExp; eps: { verbs: string[] | null; hit: Hit }[] }[] }
 
@@ -123,6 +126,7 @@ export class Resolver {
   private psr4s = new Map<string, [string, string[]][]>();
   private cis = new Map<string, Ci | null>();
   private wp = new Map<string, WpHooks>();
+  private phpRouters = new Map<string, PhpTable>();
   constructor(private env: ResolveEnv) {}
 
   private f(p: string, type?: string) {
@@ -422,50 +426,97 @@ export class Resolver {
     return ep ? this.hit(ep.hit) : null;
   }
 
+  /** custom PHP front controller route table (front file + prefix-guarded require/include sub-routers), scanned once per front file */
+  private async phpTable(front: string): Promise<PhpTable> {
+    const cached = this.phpRouters.get(front);
+    if (cached) return cached;
+    const routes: PhpEntry[] = [];
+    const subs: { prefix: string; path: string }[] = [];
+    const seen = new Set<string>();
+    const load = async (file: string, prefix: string, depth: number) => {
+      if (depth > 4 || seen.has(`${prefix}|${file}`)) return;
+      seen.add(`${prefix}|${file}`);
+      const ref = this.f(file, "f");
+      const php = ref?.storedPath ? await this.env.read(ref) : null;
+      if (!ref || !php) return;
+      const parsed = parsePhpRouter(php, posix.dirname(file), prefix);
+      for (const r of parsed.routes) routes.push({ ...r, ref, file });
+      for (const inc of parsed.includes) {
+        if (this.f(inc.path, "f")) {
+          subs.push({ prefix: inc.prefix, path: inc.path });
+          await load(inc.path, inc.prefix, depth + 1);
+        }
+      }
+    };
+    await load(front, "", 0);
+    // longest sub-router prefix first so nested prefixes win for `guess` fallback
+    subs.sort((a, b) => b.prefix.length - a.prefix.length);
+    const table: PhpTable = { routes, subs };
+    this.phpRouters.set(front, table);
+    return table;
+  }
+
+  private async phpRoute(front: string, method: string, segs: string[]): Promise<Resolved | null> {
+    const { routes } = await this.phpTable(front);
+    const hit = matchPhpRoute(routes, method, "/" + segs.join("/"));
+    return hit ? { fileId: hit.ref.id, line: hit.line, symbol: posix.basename(hit.file), method: "route" } : null;
+  }
+
+  private async phpGuess(front: string, segs: string[]): Promise<Resolved> {
+    const reqPath = "/" + segs.join("/");
+    const { subs } = await this.phpTable(front);
+    const sub = subs.find((s) => reqPath === s.prefix || reqPath.startsWith(s.prefix + "/"));
+    return this.guess(sub ? sub.path : front);
+  }
+
   /**
-   * null = nothing to say about this request. `method` is the HTTP method (Laravel routes by verb); `key` is the WordPress dispatch
-   * key from the query string: `action` for admin-ajax.php, else `rest_route` (see ROUTE_KEY).
+   * null = nothing to say about this request. `method` is the HTTP method (Laravel/custom PHP route by verb); `key` is the WordPress
+   * dispatch key from the query string: `action` for admin-ajax.php, else `rest_route` (see ROUTE_KEY).
    */
   async resolve(vhost: Vhost, rawPath: string, req: { method?: string; key?: string } = {}): Promise<Resolved | null> {
     const n = normalizeUrlPath(rawPath);
-    if (!n || !vhost.documentRoot) return null;
+    if (!n || (!vhost.documentRoot && !vhost.frontController)) return null;
     let base = vhost.documentRoot;
     let segs = n.segs;
     for (const a of vhost.aliases) { // Alias /url /dir
       const au = a.url.replace(/\/$/, "").split("/").filter(Boolean);
       if (au.length && au.every((s, i) => segs[i] === s)) { base = a.path.replace(/\/$/, ""); segs = segs.slice(au.length); break; }
     }
-    const at = (parts: string[]) => (parts.length ? `${base}/${parts.join("/")}` : base);
+    const at = (parts: string[]) => (base ? (parts.length ? `${base}/${parts.join("/")}` : base) : "");
     // shortcut: WordPress and Laravel are only recognised at the docroot (Laravel: its parent), not in a subdirectory or behind an Alias
-    const wp = this.f(`${base}/wp-includes/version.php`, "f") ? base : null;
-    const lv = this.laravelRoot(base);
-    const front = (wp || lv) && this.f(`${base}/index.php`, "f") ? `${base}/index.php` : null;
+    const wp = base && this.f(`${base}/wp-includes/version.php`, "f") ? base : null;
+    const lv = base ? this.laravelRoot(base) : null;
+    const customFront = !wp && !lv && vhost.frontController && this.f(vhost.frontController, "f") ? vhost.frontController : null;
+    const front = ((wp || lv) && base && this.f(`${base}/index.php`, "f") ? `${base}/index.php` : null) ?? customFront;
 
     if (wp) {
       const r = await this.wordpress(wp, segs, req.key ?? "", req.method ?? "");
       if (r) return r;
     }
-    const direct = this.f(at(segs));
+    const direct = base ? this.f(at(segs)) : undefined;
     if (direct?.type === "f") return this.exact(at(segs));
     // a trailing slash on a path that does not exist is a directory hint only without a front controller (WordPress /2025/12/post/)
     if (direct?.type === "d" || (n.dir && !front) || !segs.length) {
       if (lv && !segs.length) { const r = await this.laravel(lv, req.method ?? "", []); if (r) return r; }
       // CI3 at the docroot: / runs default_controller
-      const ci = !segs.length && this.f(`${base}/index.php`, "f") ? await this.ci(`${base}/index.php`) : null;
+      const ci = !segs.length && base && this.f(`${base}/index.php`, "f") ? await this.ci(`${base}/index.php`) : null;
       if (ci) { const r = await this.route(ci, []); if (r) return r; }
-      for (const name of vhost.directoryIndex) if (this.f(at([...segs, name]), "f")) return this.exact(at([...segs, name]));
-      return null;
+      if (!ci && customFront && !segs.length) { const r = await this.phpRoute(customFront, req.method ?? "", []); if (r) return r; }
+      if (base) for (const name of vhost.directoryIndex) if (this.f(at([...segs, name]), "f")) return this.exact(at([...segs, name]));
+      return !ci && customFront && !segs.length ? this.guess(customFront) : null;
     }
 
     // PATH_INFO: the longest prefix ending in .php that exists is the script
-    for (let i = segs.length - 1; i >= 0; i--) {
-      if (!/\.php$/i.test(segs[i])) continue;
-      const script = at(segs.slice(0, i + 1));
-      if (this.f(script, "f")) {
-        if (lv && script === front) return (await this.laravel(lv, req.method ?? "", segs.slice(i + 1))) ?? this.guess(script);
-        const ci = await this.ci(script);
-        if (!ci) return this.exact(script); // some other script handling PATH_INFO
-        return (await this.route(ci, segs.slice(i + 1))) ?? this.guess(script);
+    if (base) {
+      for (let i = segs.length - 1; i >= 0; i--) {
+        if (!/\.php$/i.test(segs[i])) continue;
+        const script = at(segs.slice(0, i + 1));
+        if (this.f(script, "f")) {
+          if (lv && script === front) return (await this.laravel(lv, req.method ?? "", segs.slice(i + 1))) ?? this.guess(script);
+          const ci = await this.ci(script);
+          if (!ci) return this.exact(script); // some other script handling PATH_INFO
+          return (await this.route(ci, segs.slice(i + 1))) ?? this.guess(script);
+        }
       }
     }
 
@@ -473,11 +524,16 @@ export class Resolver {
       const r = await this.laravel(lv, req.method ?? "", segs);
       if (r) return r;
     }
+    const ci = !wp && !lv && base && this.f(`${base}/index.php`, "f") ? await this.ci(`${base}/index.php`) : null;
+    if (!ci && customFront) {
+      const r = await this.phpRoute(customFront, req.method ?? "", segs);
+      if (r) return r;
+    }
     const last = segs[segs.length - 1];
     if (/\.[A-Za-z0-9]{1,8}$/.test(last)) return { fileId: null, line: null, symbol: last, method: "missing" }; // only counts for 2xx, see the join
     // shortcut: extension-less paths in a docroot with a CI3 index.php are routed as if .htaccess rewrote them to index.php; `?c=x&m=y` style CI URLs are not handled
-    const ci = this.f(`${base}/index.php`, "f") ? await this.ci(`${base}/index.php`) : null;
     if (ci) return this.route(ci, segs);
+    if (!ci && customFront) return this.phpGuess(customFront, segs);
     // WordPress pretty permalinks and unmatched Laravel paths go through the front controller
     return front ? this.guess(front) : null;
   }

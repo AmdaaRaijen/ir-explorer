@@ -36,7 +36,7 @@ matching event.
   symlinks, `${VAR}` from envvars/`Define`, `Include`/`IncludeOptional` globs against `ServerRoot`,
   `<VirtualHost>` blocks. Config backups that are not `Include`d are never read.
 - **nginx** — `server {}` blocks with `root` / `location / { root }`, `access_log`, `index`,
-  `alias`, values inherited from `http {}`.
+  `alias`, `fastcgi_param SCRIPT_FILENAME` / `try_files` PHP front controllers, values inherited from `http {}`.
 
 Logs are matched to vhosts by directory + base name (symlinks from the listing,
 `/etc/httpd/logs → /var/log/httpd` fallback, rotation suffixes stripped).
@@ -59,6 +59,7 @@ language-specific code.
 | **CodeIgniter 3** (+ HMVC) | `/index.php/<module>/<method>` → `modules/<module>/controllers/<Module>.php` at the method line; `routes.php`; module controllers (`modules/` next to `application/`, and `application/modules/`); `application/controllers/[subdir/]`. Follows the front controller's `$system_path` / `$application_folder` (e.g. `index.php` alone in `public/`). |
 | **Laravel** | Package service providers from `bootstrap/cache/packages.php` (their `loadRoutesFrom`), then `routes/web.php` + `api.php`. Handles groups/`prefix`/`namespace`/`controller`, `resource`/`apiResource` with `only`/`except`, `Auth::routes()`, multi-line and chained calls. Resolves classes via `vendor/composer/autoload_psr4.php`; a method missing in the controller is looked up in its traits. Matches by verb; a `POST` with no `POST` route tries `PUT`/`PATCH`/`DELETE` (`_method`). |
 | **WordPress** | `wp-admin/admin-ajax.php?action=X` → the `wp_ajax_X` callback; `/wp-json/<route>` or `?rest_route=<route>` → the `register_rest_route` callback for the request's verb (`'methods'`, incl. `WP_REST_Server::READABLE` & co), scanned under `wp-content`. |
+| **Custom PHP front controller** | Configured via nginx `location /` (`fastcgi_param SCRIPT_FILENAME` or `try_files ... /index.php`): follows prefix-guarded `require`/`include` sub-routers, literal `if`/`switch` routes (with HTTP verb checks), `preg_match` routes (with inner verb branches), and route-map arrays. Unmatched extension-less paths fall back to `guess` on the matching sub-router or front controller. |
 
 ### Error-log line links
 
