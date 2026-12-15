@@ -353,3 +353,92 @@ describe("index patterns (Kibana-style, over event.dataset)", () => {
     await app.close();
   });
 });
+
+describe("saved queries", () => {
+  it("supports per-incident and global CRUD, isolation, and validation", async () => {
+    const app = buildApp();
+    await app.inject({ method: "POST", url: "/api/incidents", payload: { name: "Case A" } });
+    await app.inject({ method: "POST", url: "/api/incidents", payload: { name: "Case B" } });
+
+    expect((await app.inject({ url: "/api/incidents/case-a/queries" })).json()).toEqual([]);
+
+    const createInc = await app.inject({
+      method: "POST",
+      url: "/api/incidents/case-a/queries",
+      payload: {
+        name: "404 on php",
+        q: "status:404 AND url.path:*.php",
+        index: "apache.access*",
+        cols: "source.ip,url.path",
+        host: "h1",
+        from: "2026-01-01T00:00:00Z",
+        to: "2026-01-02T00:00:00Z",
+        sort: "asc",
+      },
+    });
+    expect(createInc.statusCode).toBe(201);
+    const incQ = createInc.json();
+    expect(incQ).toMatchObject({
+      incident_id: "case-a",
+      name: "404 on php",
+      q: "status:404 AND url.path:*.php",
+      index: "apache.access*",
+      cols: "source.ip,url.path",
+      host: "h1",
+      from: "2026-01-01T00:00:00.000Z",
+      to: "2026-01-02T00:00:00.000Z",
+      all: false,
+      sort: "asc",
+    });
+
+    // global queries strip incident-specific host and are visible from every incident
+    const createGlob = await app.inject({
+      method: "POST",
+      url: "/api/incidents/case-a/queries",
+      payload: { name: "All errors", global: true, q: "status >= 500", index: "*", host: "h1" },
+    });
+    expect(createGlob.statusCode).toBe(201);
+    const globQ = createGlob.json();
+    expect(globQ).toMatchObject({ incident_id: null, name: "All errors", q: "status >= 500", index: "", cols: null, host: "", all: false, sort: "desc" });
+
+    // incident A sees both (incident-scoped first), incident B sees only global
+    const listA = (await app.inject({ url: "/api/incidents/case-a/queries" })).json();
+    expect(listA.map((x: any) => x.id)).toEqual([incQ.id, globQ.id]);
+    const listB = (await app.inject({ url: "/api/incidents/case-b/queries" })).json();
+    expect(listB.map((x: any) => x.id)).toEqual([globQ.id]);
+
+    // incident B cannot edit or delete incident A's private query
+    expect((await app.inject({ method: "PUT", url: `/api/incidents/case-b/queries/${incQ.id}`, payload: { name: "Hijack" } })).statusCode).toBe(404);
+    expect((await app.inject({ method: "DELETE", url: `/api/incidents/case-b/queries/${incQ.id}` })).statusCode).toBe(404);
+
+    // update clears from/to when all=true and can switch scope
+    const upd = await app.inject({
+      method: "PUT",
+      url: `/api/incidents/case-a/queries/${incQ.id}`,
+      payload: { name: "All 404", q: "status:404", all: true, from: "2026-01-01T00:00:00Z", sort: "desc" },
+    });
+    expect(upd.statusCode).toBe(200);
+    expect(upd.json()).toMatchObject({ id: incQ.id, name: "All 404", all: true, from: "", to: "", sort: "desc" });
+
+    // validation errors and unknown incident
+    const badKql = await app.inject({ method: "POST", url: "/api/incidents/case-a/queries", payload: { name: "Bad", q: "status:abc" } });
+    expect(badKql.statusCode).toBe(400);
+    expect(badKql.json().position).toBe(7);
+    for (const payload of [
+      { name: "   " },
+      { name: "Bad idx", index: "a;drop" },
+      { name: "Bad date", from: "nope" },
+      { name: "Bad sort", sort: "sideways" },
+    ]) {
+      expect((await app.inject({ method: "POST", url: "/api/incidents/case-a/queries", payload })).statusCode).toBe(400);
+    }
+    expect((await app.inject({ url: "/api/incidents/nope/queries" })).statusCode).toBe(404);
+
+    // delete
+    expect((await app.inject({ method: "DELETE", url: `/api/incidents/case-a/queries/${incQ.id}` })).statusCode).toBe(200);
+    expect((await app.inject({ method: "DELETE", url: `/api/incidents/case-a/queries/${incQ.id}` })).statusCode).toBe(404);
+    expect((await app.inject({ url: "/api/incidents/case-a/queries" })).json().map((x: any) => x.id)).toEqual([globQ.id]);
+
+    await app.close();
+  });
+});

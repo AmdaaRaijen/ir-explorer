@@ -32,3 +32,17 @@ export interface TopResult { field: string; total: number; values: { value: stri
 export interface FieldsResult { fields: { name: string; type: FieldType; aliases: string[]; count: number }[] }
 export interface IndicesResult { indices: { name: string; count: number }[] }
 export interface ContextResult { line_no: number; rows: { id: string; line_no: number; message: string; "event.dataset": string }[] }
+export interface SavedQuery {
+  id: string;
+  incident_id: string | null;
+  name: string;
+  q: string;
+  index: string;
+  cols: string | null;
+  host: string;
+  from: string;
+  to: string;
+  all: boolean;
+  sort: "asc" | "desc";
+  created_at: string;
+}

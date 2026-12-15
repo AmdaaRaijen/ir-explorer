@@ -27,6 +27,8 @@ const PATHS = {
   code: "M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5",
   filter: "M2 3h12l-4.5 5.5V13l-3 1.5v-6Z",
   columns: "M2.5 2.5h11v11h-11zM6.5 2.5v11M10 2.5v11",
+  bookmark: "M4 2.5h8a1 1 0 0 1 1 1v10.5l-5-3-5 3V3.5a1 1 0 0 1 1-1Z",
+  trash: "M3 4.5h10M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4.5 4.5l.5 9a1 1 0 0 0 1 1h4a1 1 0 0 0 1-1l.5-9",
 } as const;
 
 export type IconName = keyof typeof PATHS;

@@ -18,6 +18,8 @@ const CATALOG = [
   `CREATE TABLE IF NOT EXISTS acquisitions(id VARCHAR PRIMARY KEY, host_id VARCHAR NOT NULL, kind VARCHAR NOT NULL, source_path VARCHAR NOT NULL, acquired_at TIMESTAMPTZ, imported_at TIMESTAMPTZ)`,
   // "log" is not in the original spec: import messages (e.g. rotation dedupe skips) need somewhere to live
   `CREATE TABLE IF NOT EXISTS jobs(id VARCHAR PRIMARY KEY, incident_id VARCHAR NOT NULL, kind VARCHAR NOT NULL, status VARCHAR NOT NULL, progress INTEGER NOT NULL DEFAULT 0, error VARCHAR, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), finished_at TIMESTAMPTZ, log VARCHAR)`,
+  // incident_id NULL = global (shared across all incidents)
+  `CREATE TABLE IF NOT EXISTS saved_queries(id VARCHAR PRIMARY KEY, incident_id VARCHAR, name VARCHAR NOT NULL, q VARCHAR NOT NULL DEFAULT '', index_pattern VARCHAR NOT NULL DEFAULT '', cols VARCHAR, host VARCHAR NOT NULL DEFAULT '', time_from VARCHAR NOT NULL DEFAULT '', time_to VARCHAR NOT NULL DEFAULT '', all_time BOOLEAN NOT NULL DEFAULT false, sort VARCHAR NOT NULL DEFAULT 'desc', created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
 ];
 
 const INCIDENT = [

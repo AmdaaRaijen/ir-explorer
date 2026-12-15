@@ -1,12 +1,13 @@
 export interface ApiError { error: string; position: number | null; down?: boolean }
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; err: ApiError };
 
-/** GET/POST json; `down` marks "the api is not reachable" (network error, or the proxy answered 5xx without a json body) */
-export async function api<T>(url: string, opts?: { signal?: AbortSignal; body?: unknown }): Promise<ApiResult<T>> {
+/** HTTP json helper; defaults to GET without body and POST with body. `down` marks an unreachable API. */
+export async function api<T>(url: string, opts?: { signal?: AbortSignal; body?: unknown; method?: string }): Promise<ApiResult<T>> {
   let r: Response;
+  const method = opts?.method ?? (opts?.body === undefined ? "GET" : "POST");
   try {
-    r = await fetch(url, opts?.body === undefined ? { signal: opts?.signal } : {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(opts.body), signal: opts?.signal,
+    r = await fetch(url, opts?.body === undefined ? { method, signal: opts?.signal } : {
+      method, headers: { "content-type": "application/json" }, body: JSON.stringify(opts.body), signal: opts?.signal,
     });
   } catch (e) {
     if ((e as Error).name === "AbortError") throw e;

@@ -1,5 +1,5 @@
 "use client";
-import type { EventRow, FieldsResult, HistogramResult, Host, IndicesResult, SearchResult, TopResult } from "@ir/shared";
+import type { EventRow, FieldsResult, HistogramResult, Host, IndicesResult, SavedQuery, SearchResult, TopResult } from "@ir/shared";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { ApiDown, Badge, Skeleton } from "../../../components/Bits";
@@ -8,6 +8,7 @@ import { api, type ApiError } from "../../../lib/api";
 import CodeLink from "./CodeLink";
 import EventDetail from "./Detail";
 import Histogram from "./Histogram";
+import SavedQueries from "./SavedQueries";
 import { defaultCols, indexSuggestions, matchIndex } from "@ir/shared";
 import { COL_WIDTH, TZS, addTerm, fmtTime, hasExists, hasTerm, isInternal, parseLocal, statusClass, toggleExists, toggleTerm, tzName } from "./util";
 
@@ -177,6 +178,22 @@ function Discover() {
   const indexPatch = (v: string): Record<string, string> => { const n = v.trim() === "*" ? "" : v.trim(); return n !== index ? { index: n, cols: "" } : {}; };
   const commitIndex = (v: string) => { const p = indexPatch(v); if (Object.keys(p).length) setParams(p); };
 
+  const applySaved = (sq: SavedQuery) => {
+    const patch: Record<string, string> = {
+      q: sq.q,
+      index: sq.index,
+      cols: sq.cols ?? "",
+      sort: sq.sort === "asc" ? "asc" : "",
+    };
+    // global queries carry no host; keep the analyst's current host filter when opening one
+    if (sq.incident_id !== null) patch.host = sq.host;
+    if (sq.all) { patch.all = "1"; patch.from = ""; patch.to = ""; }
+    else if (sq.from || sq.to) { patch.all = ""; patch.from = sq.from; patch.to = sq.to; }
+    setDraft(sq.q);
+    setIndexDraft(sq.index);
+    setParams(patch);
+  };
+
   async function toggleTop(field: string) {
     if (topField === field) { setTopField(null); return; }
     setTopField(field);
@@ -330,18 +347,35 @@ function Discover() {
 
   return (
     <main>
-      <form onSubmit={(e) => { e.preventDefault(); setParams({ ...indexPatch(indexDraft), q: draft }); }} className="qbar" role="search">
-        <input className="input mono idx-in" value={indexDraft} onChange={(e) => setIndexDraft(e.target.value)} onBlur={() => commitIndex(indexDraft)}
-          list="ir-indices" spellCheck={false} autoComplete="off" placeholder="* (all)" aria-label="Index pattern" title="Index pattern over event.dataset, like a Kibana data view: apache.access*, system.*, a,b" />
-        <datalist id="ir-indices">
-          {/* Chrome shows only the label, not the value: the label carries the pattern too */}
-          {indexSuggestions(datasets).map((s) => <option key={s} value={s}>{`${s}  (${indices.filter((i) => matchIndex(s, i.name)).reduce((n, i) => n + i.count, 0).toLocaleString("en-US")} events)`}</option>)}
-        </datalist>
-        <span className="lead" aria-hidden><Icon name="search" /></span>
-        <input ref={qRef} className="input q-in" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} autoComplete="off"
-          placeholder="Search events (KQL)" aria-label="Query" />
-        <button className="btn primary">Search</button>
-      </form>
+      <div className="qrow">
+        <form onSubmit={(e) => { e.preventDefault(); setParams({ ...indexPatch(indexDraft), q: draft }); }} className="qbar" role="search">
+          <input className="input mono idx-in" value={indexDraft} onChange={(e) => setIndexDraft(e.target.value)} onBlur={() => commitIndex(indexDraft)}
+            list="ir-indices" spellCheck={false} autoComplete="off" placeholder="* (all)" aria-label="Index pattern" title="Index pattern over event.dataset, like a Kibana data view: apache.access*, system.*, a,b" />
+          <datalist id="ir-indices">
+            {/* Chrome shows only the label, not the value: the label carries the pattern too */}
+            {indexSuggestions(datasets).map((s) => <option key={s} value={s}>{`${s}  (${indices.filter((i) => matchIndex(s, i.name)).reduce((n, i) => n + i.count, 0).toLocaleString("en-US")} events)`}</option>)}
+          </datalist>
+          <span className="lead" aria-hidden><Icon name="search" /></span>
+          <input ref={qRef} className="input q-in" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} autoComplete="off"
+            placeholder="Search events (KQL)" aria-label="Query" />
+          <button className="btn primary">Search</button>
+        </form>
+        <SavedQueries
+          incidentId={id}
+          hosts={hosts}
+          current={{
+            q: draft,
+            index: indexDraft.trim() === "*" ? "" : indexDraft.trim(),
+            cols: colsParam,
+            host,
+            from,
+            to,
+            all,
+            sort: asc ? "asc" : "desc",
+          }}
+          onApply={applySaved}
+        />
+      </div>
       <div className="hint">
         index <code>{index || "*"}</code>:{" "}
         {matched.length === 0 ? "no dataset matches" : (

@@ -1,5 +1,6 @@
-import type { ContextResult, FieldsResult, HistogramResult, SearchResult, TopResult } from "@ir/shared";
+import type { ContextResult, FieldsResult, HistogramResult, SavedQuery, SearchResult, TopResult } from "@ir/shared";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { QueryAborted, catalogDb, incidentCache, incidentDb, rows } from "./db.js";
 import { bulkPair, validIndex } from "./export.js";
@@ -94,6 +95,60 @@ async function attachCodePath(inc: Awaited<ReturnType<typeof incidentDb>>, list:
     r["ir.code.path"] = f.path;
     r["ir.code.mtime"] = f.mtime; // the code is what was acquired; a newer mtime means it changed after the request
   }
+}
+
+const SAVED_SEL = `id, incident_id, name, q, index_pattern AS "index", cols, host, time_from AS "from", time_to AS "to", all_time AS "all", sort, strftime(created_at AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS created_at`;
+
+const toSavedQuery = (r: Record<string, any>): SavedQuery => ({
+  id: String(r.id),
+  incident_id: r.incident_id ?? null,
+  name: String(r.name),
+  q: String(r.q ?? ""),
+  index: String(r.index ?? ""),
+  cols: r.cols ?? null,
+  host: String(r.host ?? ""),
+  from: String(r.from ?? ""),
+  to: String(r.to ?? ""),
+  all: Boolean(r.all),
+  sort: r.sort === "asc" ? "asc" : "desc",
+  created_at: String(r.created_at),
+});
+
+function parseSavedQuery(raw: unknown, incidentId: string) {
+  const b = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const name = typeof b.name === "string" ? b.name.trim() : "";
+  if (!name || name.length > 120) throw new Bad("name must be 1-120 characters");
+  const isGlobal = b.global === true;
+  if (b.q !== undefined && typeof b.q !== "string") throw new Bad("q must be a string");
+  const q = b.q ?? "";
+  if (q.length > 4000) throw new Bad("query is too long");
+  compileKql(q);
+  if (b.index !== undefined && typeof b.index !== "string") throw new Bad("index must be a string");
+  const rawIdx = (b.index ?? "").trim();
+  const index = rawIdx === "*" ? "" : rawIdx;
+  indexPatterns(index);
+  if (b.cols !== undefined && b.cols !== null && typeof b.cols !== "string") throw new Bad("cols must be a string or null");
+  const cols = b.cols ? b.cols : null;
+  if (cols && cols.length > 2000) throw new Bad("cols is too long");
+  if (b.host !== undefined && typeof b.host !== "string") throw new Bad("host must be a string");
+  // host IDs belong to a single incident, so global queries never carry one
+  const host = isGlobal ? "" : (b.host ?? "").trim();
+  if (host.length > 128) throw new Bad("invalid host");
+  const all = b.all === true;
+  let from = "";
+  let to = "";
+  if (!all) {
+    for (const key of ["from", "to"] as const) {
+      if (b[key] === undefined || b[key] === "") continue;
+      if (typeof b[key] !== "string") throw new Bad(`${key} must be an ISO date`);
+      const iso = parseIso(b[key]);
+      if (!iso) throw new Bad(`${key} must be an ISO date`);
+      if (key === "from") from = iso; else to = iso;
+    }
+  }
+  const sort = b.sort === undefined || b.sort === "desc" ? "desc" : b.sort === "asc" ? "asc" : null;
+  if (!sort) throw new Bad("sort must be asc or desc");
+  return { incident_id: isGlobal ? null : incidentId, name, q, index, cols, host, from, to, all, sort };
 }
 
 export function registerDiscover(app: FastifyInstance) {
@@ -280,6 +335,47 @@ export function registerDiscover(app: FastifyInstance) {
         `SELECT id, line_no, message, "event.dataset" FROM events WHERE file_id = ? AND line_no BETWEEN ? AND ? ORDER BY line_no`,
         [e.file_id, e.line_no - before, e.line_no + after]);
       return { line_no: e.line_no, rows: ctx as ContextResult["rows"] };
+    });
+
+    const QBASE = "/api/incidents/:id/queries";
+
+    s.get<{ Params: { id: string } }>(QBASE, async (req) => {
+      const list = await rows(await catalogDb(),
+        `SELECT ${SAVED_SEL} FROM saved_queries WHERE incident_id = $1 OR incident_id IS NULL ORDER BY incident_id IS NULL ASC, created_at DESC`,
+        [req.params.id]);
+      return list.map(toSavedQuery);
+    });
+
+    s.post<{ Params: { id: string } }>(QBASE, async (req, reply) => {
+      const v = parseSavedQuery(req.body, req.params.id);
+      const id = randomUUID();
+      const cat = await catalogDb();
+      await rows(cat,
+        `INSERT INTO saved_queries(id, incident_id, name, q, index_pattern, cols, host, time_from, time_to, all_time, sort)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        [id, v.incident_id, v.name, v.q, v.index, v.cols, v.host, v.from, v.to, v.all, v.sort]);
+      const [saved] = await rows(cat, `SELECT ${SAVED_SEL} FROM saved_queries WHERE id = $1`, [id]);
+      return reply.code(201).send(toSavedQuery(saved));
+    });
+
+    s.put<{ Params: { id: string; queryId: string } }>(`${QBASE}/:queryId`, async (req, reply) => {
+      const cat = await catalogDb();
+      const have = await rows(cat, `SELECT 1 FROM saved_queries WHERE id = $1 AND (incident_id = $2 OR incident_id IS NULL)`, [req.params.queryId, req.params.id]);
+      if (!have.length) return reply.code(404).send({ error: "not found" });
+      const v = parseSavedQuery(req.body, req.params.id);
+      await rows(cat,
+        `UPDATE saved_queries SET incident_id = $1, name = $2, q = $3, index_pattern = $4, cols = $5, host = $6, time_from = $7, time_to = $8, all_time = $9, sort = $10 WHERE id = $11`,
+        [v.incident_id, v.name, v.q, v.index, v.cols, v.host, v.from, v.to, v.all, v.sort, req.params.queryId]);
+      const [saved] = await rows(cat, `SELECT ${SAVED_SEL} FROM saved_queries WHERE id = $1`, [req.params.queryId]);
+      return toSavedQuery(saved);
+    });
+
+    s.delete<{ Params: { id: string; queryId: string } }>(`${QBASE}/:queryId`, async (req, reply) => {
+      const cat = await catalogDb();
+      const have = await rows(cat, `SELECT 1 FROM saved_queries WHERE id = $1 AND (incident_id = $2 OR incident_id IS NULL)`, [req.params.queryId, req.params.id]);
+      if (!have.length) return reply.code(404).send({ error: "not found" });
+      await rows(cat, `DELETE FROM saved_queries WHERE id = $1`, [req.params.queryId]);
+      return { ok: true };
     });
   });
 }
