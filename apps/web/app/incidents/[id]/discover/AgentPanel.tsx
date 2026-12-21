@@ -186,7 +186,10 @@ export default function AgentPanel({ incidentId, savedQueries, initialMode, init
       if (buf.trim()) handleLine(buf);
       if (createdSaved) onSavedRefresh();
     } catch (e) {
-      if ((e as Error).name !== "AbortError") setRunErr("Failed to reach API during agent run.");
+      if ((e as Error).name !== "AbortError") {
+        const detail = e instanceof Error && e.message ? ` (${e.message})` : "";
+        setRunErr(`Failed to reach API during agent run.${detail}`);
+      }
     } finally {
       setRunning(false);
       setStatusText("");

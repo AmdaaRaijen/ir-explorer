@@ -5,6 +5,7 @@ import { readdir, lstat, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { catalogDb, checkpoint, clearIncidentCache, hid, incidentDb, rows } from "./db.js";
 import { dedupeRotations, ingestAccessLog, isAccessLogPath } from "./access.js";
+import { ingestAkamaiCsv, isAkamaiCsv } from "./akamai.js";
 import { ingestAppLog, isAppLogPath, isLaravelLogPath, laravelLogOffset } from "./applog.js";
 import { ingestAudit, isAuditPath } from "./audit.js";
 import { ingestErrorLog, isErrorLogPath } from "./errorlog.js";
@@ -13,6 +14,7 @@ import { UTMP_SIZE, ingestLogin, isLoginPath } from "./login.js";
 import { ingestMysqlLog, isMysqlLogPath } from "./mysql.js";
 import { ingestOtherLog, isOtherLogPath, isTextFile } from "./otherlog.js";
 import { ingestPackageLog, isPackageLogPath } from "./package.js";
+import { ingestJsonlLog, sniffJsonl, type JsonlKind } from "./siem.js";
 import { ingestSyslog, isSyslogPath, localMonth } from "./syslog.js";
 import { parseListing, parseTimes, type ListingEntry } from "./listing.js";
 import { detectIncident } from "./detect.js";
@@ -244,11 +246,23 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
       SELECT id, host_id, acquisition_id, path, stored_path, type, CAST(size AS BIGINT), mode, owner, "group", link_target, CAST(mtime AS TIMESTAMPTZ), sha256,
              CAST(atime AS TIMESTAMPTZ), CAST(ctime AS TIMESTAMPTZ) FROM stage_files`);
 
-    // cloud log exports are found by their header, wherever they are in the acquisition
+    // cloud, WAF, K8s audit, and SIEM exports are found by their header/first line, wherever they are in the acquisition
     const gcp = new Set<string>();
-    for (const f of files) if (f.type === "f" && f.stored_path && (await isGcpCsv(f.stored_path))) gcp.add(f.path);
+    const akamai = new Set<string>();
+    const jsonl = new Map<string, JsonlKind>();
+    const knownPathLog = (p: string) =>
+      isAccessLogPath(p) || isErrorLogPath(p) || isAuditPath(p) || isLoginPath(p) || isMysqlLogPath(p) || isSyslogPath(p) || isPackageLogPath(p) || isAppLogPath(p);
+    for (const f of files) {
+      if (f.type !== "f" || !f.stored_path) continue;
+      if (await isGcpCsv(f.stored_path)) gcp.add(f.path);
+      else if (await isAkamaiCsv(f.stored_path)) akamai.add(f.path);
+      else if (!knownPathLog(f.path)) {
+        const k = await sniffJsonl(f.stored_path);
+        if (k) jsonl.set(f.path, k);
+      }
+    }
     // every file under /var/log is a log: the specific parsers first, the generic one for the rest (see ingest below)
-    const isLog = (p: string) => gcp.has(p) || isAccessLogPath(p) || isErrorLogPath(p) || isOtherLogPath(p) || isAppLogPath(p);
+    const isLog = (p: string) => gcp.has(p) || akamai.has(p) || jsonl.has(p) || isAccessLogPath(p) || isErrorLogPath(p) || isOtherLogPath(p) || isAppLogPath(p);
     const logFiles = new Map(files.filter((f) => f.type === "f" && f.stored_path && isLog(f.path)).map((f) => [f.path, f]));
     const { keep, skipped } = dedupeRotations([...logFiles.keys()]);
     for (const p of skipped) log(`skip ${a.host}:${p} (plain rotation of the same log exists)`);
@@ -279,6 +293,15 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
       }
       if (gcp.has(p)) {
         log(`${a.host}:${p} ${await ingestGcpCsv(c, ref)} records`);
+        continue;
+      }
+      if (akamai.has(p)) {
+        log(`${a.host}:${p} ${await ingestAkamaiCsv(c, ref)} records`);
+        continue;
+      }
+      const jk = jsonl.get(p);
+      if (jk) {
+        log(`${a.host}:${p} ${await ingestJsonlLog(c, ref, jk)} lines`);
         continue;
       }
       if (isLoginPath(p)) {

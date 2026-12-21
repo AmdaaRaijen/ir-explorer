@@ -419,6 +419,9 @@ export function registerAgent(app: FastifyInstance) {
     const emit = (ev: Record<string, unknown>) => {
       if (!reply.raw.destroyed && !reply.raw.writableEnded) reply.raw.write(JSON.stringify(ev) + "\n");
     };
+    // keep long LLM/DuckDB turns alive across proxies and undici bodyTimeout
+    const heartbeat = setInterval(() => emit({ type: "ping" }), 15_000);
+    heartbeat.unref?.();
 
     try {
       const { system, title, user } = buildPrompts(inc.id, inc.name, mode, ip, question);
@@ -491,6 +494,7 @@ export function registerAgent(app: FastifyInstance) {
         emit({ type: "error", error: msg });
       }
     } finally {
+      clearInterval(heartbeat);
       if (!reply.raw.writableEnded) reply.raw.end();
     }
   });

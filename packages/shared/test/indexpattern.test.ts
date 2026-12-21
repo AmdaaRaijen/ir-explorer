@@ -24,10 +24,14 @@ describe("index patterns", () => {
     expect(defaultCols("laravel.log*,codeigniter.log*", ["laravel.log", "laravel.log.unparsed", "codeigniter.log"])).toEqual(["log.level", "ir.code.symbol", "message"]);
     expect(defaultCols("*", DS)).toEqual(["event.dataset", "message"]);
     expect(defaultCols("nothing*", DS)).toEqual(["event.dataset", "message"]);
-    const MORE = [...DS, "mysql.error", "system.login", "system.package", "other.ntp", "other.tuned"];
+    const MORE = [...DS, "mysql.error", "system.login", "system.package", "other.ntp", "other.tuned", "anti_agentic.detection", "anti_agentic.detection.unparsed", "akamai.siem", "aws.waf", "kubernetes.audit"];
     expect(defaultCols("mysql.error*", MORE)[0]).toBe("log.level"); // not the apache/nginx .error columns
     expect(defaultCols("system.login", MORE)).toEqual(defaultCols("system.auth", MORE));
     expect(defaultCols("system.package", MORE)).toContain("package.name");
     expect(defaultCols("other.*", MORE)).toEqual(["event.dataset", "log.level", "process.name", "message"]);
+    expect(defaultCols("anti_agentic.detection*", MORE)).toContain("anti_agentic.actor_class");
+    expect(defaultCols("akamai.siem*", MORE)).toContain("source.geo.country_iso_code");
+    expect(defaultCols("aws.waf*", MORE)).toContain("rule.id");
+    expect(defaultCols("kubernetes.audit*", MORE)).toContain("kubernetes.resource");
   });
 });

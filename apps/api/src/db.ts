@@ -41,7 +41,15 @@ const INCIDENT = [
     "package.name" VARCHAR, "package.version" VARCHAR, "package.architecture" VARCHAR,
     "source.port" INTEGER, "destination.ip" VARCHAR, "destination.port" INTEGER, "network.transport" VARCHAR, "network.direction" VARCHAR, "network.bytes" BIGINT, "network.packets" BIGINT, "rule.name" VARCHAR, "cloud.project.id" VARCHAR, "cloud.instance.id" VARCHAR, "cloud.instance.name" VARCHAR, "service.name" VARCHAR, "error.message" VARCHAR, "gcp.audit.resource_name" VARCHAR, "gcp.bigquery.query" VARCHAR, "gcp.bigquery.referenced_tables" VARCHAR, "gcp.bigquery.destination_table" VARCHAR, "gcp.bigquery.output_rows" BIGINT, "gcp.bigquery.processed_bytes" BIGINT,
     "kubernetes.namespace" VARCHAR, "kubernetes.pod.name" VARCHAR, "kubernetes.container.name" VARCHAR, "ir.url.base64" VARCHAR,
-    "ir.attack.type" VARCHAR, "ir.attack.rule" VARCHAR, "ir.attacker" VARCHAR)`,
+    "ir.attack.type" VARCHAR, "ir.attack.rule" VARCHAR, "ir.attacker" VARCHAR,
+    "event.kind" VARCHAR, "event.module" VARCHAR, "event.severity" INTEGER, "event.risk_score" INTEGER,
+    "rule.id" VARCHAR, "rule.category" VARCHAR, "threat.tactic.name" VARCHAR, "threat.technique.id" VARCHAR, "threat.technique.name" VARCHAR,
+    "anti_agentic.actor_class" VARCHAR, "anti_agentic.agentic_confidence" INTEGER, "anti_agentic.offensive_score" INTEGER, "anti_agentic.score_delta" INTEGER,
+    "anti_agentic.session_state" VARCHAR, "anti_agentic.deception_profile" VARCHAR, "anti_agentic.mode" VARCHAR,
+    "anti_agentic.canary_id" VARCHAR, "anti_agentic.honeytoken" VARCHAR, "anti_agentic.triggers" VARCHAR, "anti_agentic.extra" VARCHAR,
+    "source.geo.country_iso_code" VARCHAR, "source.geo.city_name" VARCHAR, "source.as.number" INTEGER,
+    "akamai.policy_id" VARCHAR, "akamai.request_id" VARCHAR, "akamai.rule_data" VARCHAR, "akamai.rule_selectors" VARCHAR, "akamai.tls_fingerprint" VARCHAR,
+    "kubernetes.resource" VARCHAR, "kubernetes.resource_name" VARCHAR)`,
 ];
 
 // columns added after initial schema; only ALTER when missing so cold opens do not emit 39 DDL write transactions
@@ -54,6 +62,14 @@ const INCIDENT_MIGRATIONS: [string, [string, string][]][] = [
     ["source.port", "INTEGER"], ["destination.ip", "VARCHAR"], ["destination.port", "INTEGER"], ["network.transport", "VARCHAR"], ["network.direction", "VARCHAR"], ["network.bytes", "BIGINT"], ["network.packets", "BIGINT"], ["rule.name", "VARCHAR"], ["cloud.project.id", "VARCHAR"], ["cloud.instance.id", "VARCHAR"], ["cloud.instance.name", "VARCHAR"], ["service.name", "VARCHAR"], ["error.message", "VARCHAR"], ["gcp.audit.resource_name", "VARCHAR"], ["gcp.bigquery.query", "VARCHAR"], ["gcp.bigquery.referenced_tables", "VARCHAR"], ["gcp.bigquery.destination_table", "VARCHAR"], ["gcp.bigquery.output_rows", "BIGINT"], ["gcp.bigquery.processed_bytes", "BIGINT"],
     ["kubernetes.namespace", "VARCHAR"], ["kubernetes.pod.name", "VARCHAR"], ["kubernetes.container.name", "VARCHAR"], ["ir.url.base64", "VARCHAR"],
     ["ir.attack.type", "VARCHAR"], ["ir.attack.rule", "VARCHAR"], ["ir.attacker", "VARCHAR"],
+    ["event.kind", "VARCHAR"], ["event.module", "VARCHAR"], ["event.severity", "INTEGER"], ["event.risk_score", "INTEGER"],
+    ["rule.id", "VARCHAR"], ["rule.category", "VARCHAR"], ["threat.tactic.name", "VARCHAR"], ["threat.technique.id", "VARCHAR"], ["threat.technique.name", "VARCHAR"],
+    ["anti_agentic.actor_class", "VARCHAR"], ["anti_agentic.agentic_confidence", "INTEGER"], ["anti_agentic.offensive_score", "INTEGER"], ["anti_agentic.score_delta", "INTEGER"],
+    ["anti_agentic.session_state", "VARCHAR"], ["anti_agentic.deception_profile", "VARCHAR"], ["anti_agentic.mode", "VARCHAR"],
+    ["anti_agentic.canary_id", "VARCHAR"], ["anti_agentic.honeytoken", "VARCHAR"], ["anti_agentic.triggers", "VARCHAR"], ["anti_agentic.extra", "VARCHAR"],
+    ["source.geo.country_iso_code", "VARCHAR"], ["source.geo.city_name", "VARCHAR"], ["source.as.number", "INTEGER"],
+    ["akamai.policy_id", "VARCHAR"], ["akamai.request_id", "VARCHAR"], ["akamai.rule_data", "VARCHAR"], ["akamai.rule_selectors", "VARCHAR"], ["akamai.tls_fingerprint", "VARCHAR"],
+    ["kubernetes.resource", "VARCHAR"], ["kubernetes.resource_name", "VARCHAR"],
   ]],
 ];
 

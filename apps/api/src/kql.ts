@@ -14,6 +14,14 @@ export const FIELDS: Record<string, FieldType> = {
   "source.port": "int", "destination.ip": "text", "destination.port": "int", "network.transport": "text", "network.direction": "text", "network.bytes": "bigint", "network.packets": "bigint", "rule.name": "text", "cloud.project.id": "text", "cloud.instance.id": "text", "cloud.instance.name": "text", "service.name": "text", "error.message": "text", "gcp.audit.resource_name": "text", "gcp.bigquery.query": "text", "gcp.bigquery.referenced_tables": "text", "gcp.bigquery.destination_table": "text", "gcp.bigquery.output_rows": "bigint", "gcp.bigquery.processed_bytes": "bigint",
   "kubernetes.namespace": "text", "kubernetes.pod.name": "text", "kubernetes.container.name": "text", "ir.url.base64": "text",
   "ir.attack.type": "text", "ir.attack.rule": "text", "ir.attacker": "text",
+  "event.kind": "text", "event.module": "text", "event.severity": "int", "event.risk_score": "int",
+  "rule.id": "text", "rule.category": "text", "threat.tactic.name": "text", "threat.technique.id": "text", "threat.technique.name": "text",
+  "anti_agentic.actor_class": "text", "anti_agentic.agentic_confidence": "int", "anti_agentic.offensive_score": "int", "anti_agentic.score_delta": "int",
+  "anti_agentic.session_state": "text", "anti_agentic.deception_profile": "text", "anti_agentic.mode": "text",
+  "anti_agentic.canary_id": "text", "anti_agentic.honeytoken": "text", "anti_agentic.triggers": "text", "anti_agentic.extra": "text",
+  "source.geo.country_iso_code": "text", "source.geo.city_name": "text", "source.as.number": "int",
+  "akamai.policy_id": "text", "akamai.request_id": "text", "akamai.rule_data": "text", "akamai.rule_selectors": "text", "akamai.tls_fingerprint": "text",
+  "kubernetes.resource": "text", "kubernetes.resource_name": "text",
 };
 
 export const ALIASES: Record<string, string> = {
@@ -21,6 +29,7 @@ export const ALIASES: Record<string, string> = {
   ua: "user_agent.original", url: "url.decoded", path: "url.path",
   code: "ir.code.symbol", "code.method": "ir.code.method",
   attack: "ir.attack.type", "attack.rule": "ir.attack.rule", attacker: "ir.attacker",
+  "anti_agentic.level": "log.level",
 };
 
 export class KqlError extends Error {

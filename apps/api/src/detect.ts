@@ -146,6 +146,17 @@ export async function detectIncident(incidentId: string, log: (s: string) => voi
        WHERE "url.original" IS NOT NULL OR "url.decoded" IS NOT NULL OR "user_agent.original" IS NOT NULL OR "ir.url.base64" IS NOT NULL`,
     );
 
+    // 1b. SIEM alerts from anti-agentic-shield: HIGH/CRITICAL detections or confirmed/contained autonomous agents
+    // Runs before scan_404_burst / web_bruteforce so 403 honeytoken/containment alerts keep their SIEM rule instead of generic web rules.
+    await c.run(
+      `UPDATE events SET "ir.attack.type" = 'agentic_attack', "ir.attack.rule" = COALESCE("rule.name", "rule.id", 'anti_agentic')
+       WHERE "ir.attack.type" IS NULL
+         AND "event.dataset" = 'anti_agentic.detection'
+         AND (upper(COALESCE("log.level", '')) IN ('HIGH', 'CRITICAL')
+              OR "anti_agentic.actor_class" = 'CONFIRMED_AGENTIC'
+              OR "anti_agentic.session_state" = 'CONTAINED')`,
+    );
+
     // 2. Behavioral: web directory / vulnerability scanning (many distinct 400/403/404 paths from one IP)
     await c.run(
       `UPDATE events SET "ir.attack.type" = 'web_scan', "ir.attack.rule" = 'scan_404_burst'

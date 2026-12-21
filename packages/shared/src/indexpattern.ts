@@ -32,6 +32,11 @@ const DEFAULT_COLS: [RegExp, string[]][] = [
   [/^gcp\.gke_metadata$/, ["kubernetes.pod.name", "source.ip", "url.path", "http.response.status_code", "message"]],
   [/^gcp\.cloudsql\./, ["log.level", "event.action", "event.outcome", "user.name", "source.ip", "message"]],
   [/^gcp\./, ["log.level", "event.action", "event.outcome", "cloud.instance.id", "message"]],
+  [/^akamai\./, ["event.action", "source.ip", "source.geo.country_iso_code", "host.hostname", "http.request.method", "http.response.status_code", "rule.category", "url.decoded"]],
+  [/^aws\.waf/, ["event.action", "source.ip", "source.geo.country_iso_code", "host.hostname", "http.request.method", "rule.id", "rule.name", "url.decoded"]],
+  [/^kubernetes\.audit/, ["service.name", "event.action", "event.outcome", "http.response.status_code", "user.name", "source.ip", "kubernetes.namespace", "kubernetes.resource", "kubernetes.resource_name", "url.path"]],
+  [/^anti_agentic\./, ["log.level", "rule.id", "anti_agentic.actor_class", "source.ip", "http.request.method", "url.path", "anti_agentic.session_state", "message"]],
+  [/^siem\./, ["log.level", "rule.id", "rule.name", "source.ip", "event.action", "message"]],
   [/^auditd\./, ["event.action", "process.name", "user.name", "source.ip", "event.outcome", "message"]],
 ];
 export function defaultCols(index: string, datasets: string[]): string[] {

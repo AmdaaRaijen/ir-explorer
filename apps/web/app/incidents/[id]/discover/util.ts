@@ -61,6 +61,15 @@ export const COL_WIDTH: Record<string, number> = {
   "ir.attack.type": 130, "ir.attack.rule": 150, "ir.attacker": 90,
   "event.dataset": 130, "log.level": 80, "process.name": 110, "process.pid": 70, "event.action": 120, "event.outcome": 100, "user.name": 110,
   "host.hostname": 120, "ir.code.method": 80, "http.version": 60, "log.origin.file.line": 70,
+  "rule.id": 84, "rule.name": 210, "rule.category": 150,
+  "event.kind": 72, "event.module": 150, "event.severity": 72, "event.risk_score": 76,
+  "threat.tactic.name": 140, "threat.technique.id": 92,
+  "anti_agentic.actor_class": 165, "anti_agentic.session_state": 110,
+  "anti_agentic.agentic_confidence": 80, "anti_agentic.offensive_score": 80, "anti_agentic.score_delta": 72,
+  "anti_agentic.deception_profile": 100, "anti_agentic.mode": 76,
+  "source.geo.country_iso_code": 64, "source.geo.city_name": 120, "source.as.number": 84,
+  "akamai.policy_id": 120, "akamai.request_id": 100, "akamai.tls_fingerprint": 160,
+  "kubernetes.namespace": 110, "kubernetes.resource": 140, "kubernetes.resource_name": 180,
 };
 /** internal columns: hidden from the sidebar, shown under "Internal" in the expanded row */
 export const isInternal = (name: string) => ["id", "host_id", "acquisition_id", "file_id", "line_no", "ir.vhost_id", "ir.code.file_id", "ir.code.line", "ir.code.path", "ir.code.mtime"].includes(name);

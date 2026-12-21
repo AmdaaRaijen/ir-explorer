@@ -22,7 +22,7 @@ const join = (dir: string, name: string) => {
 const rel = (root: string, p: string) => (p.startsWith(root) ? p.slice(root.length).replace(/^[\\/]/, "") || "." : p);
 /** a host name from an upload or folder name: WEB01_20261124T071819Z.tar.gz -> WEB01, PROJ-downloaded-logs-20260101-070000.csv -> PROJ */
 const hostGuess = (name: string) =>
-  name.replace(/\.(tar\.gz|tgz|tar|zip|csv)$/i, "").replace(/-?downloaded-logs.*$/, "").split("_")[0].replace(/[^A-Za-z0-9.-]/g, "") || "HOST";
+  name.replace(/\.(?:tar\.gz|tgz|tar|zip|csv(?:\.gz)?|jsonl(?:\.gz)?|ndjson(?:\.gz)?)$/i, "").replace(/-?downloaded-logs.*$/, "").split("_")[0].replace(/[^A-Za-z0-9.-]/g, "") || "HOST";
 
 /**
  * Shown when the folder is not laid out as <HOST>_<kind> folders: what is wrong, and the fixes that need no file changes
@@ -34,7 +34,12 @@ function FormatCheck({ preview, path, root, nameHint, open, importAs }: {
   const suspect = preview.artifacts.filter((a) => a.suspect);
   const usable = preview.artifacts.length - suspect.length;
   const [host, setHost] = useState(hostGuess(nameHint));
-  const [kind, setKind] = useState(suspect.length === 1 ? suspect[0].name : "evidence");
+  const [kind, setKind] = useState(
+    suspect.length === 1 ? suspect[0].name
+    : preview.looseFiles.some((f) => /akamai/i.test(f)) ? "akamai_siem"
+    : preview.looseFiles.some((f) => /\.(?:jsonl|ndjson)(?:\.gz)?$/i.test(f)) ? "siem"
+    : "evidence",
+  );
   if (usable && !suspect.length && !preview.looseFiles.length && !preview.unmatched.length) return null;
   const name = `${host}_${kind}`;
   const valid = /^[A-Za-z0-9.-]+$/.test(host) && /^[\w.-]+$/.test(kind) && !kind.includes("..");
@@ -160,7 +165,7 @@ function UploadTab({ id, onImported }: { id: string; onImported: () => void }) {
   function pick(f: File | null) {
     setFile(f);
     setPhase("idle");
-    setMsg(f && !/\.(tar\.gz|tgz|tar|zip|csv)$/i.test(f.name) ? "Only .tar.gz, .tgz, .tar and .zip archives, or a single .csv log export, can be uploaded" : "");
+    setMsg(f && !/\.(?:tar\.gz|tgz|tar|zip|csv(?:\.gz)?|jsonl(?:\.gz)?|ndjson(?:\.gz)?)$/i.test(f.name) ? "Only .tar.gz, .tgz, .tar and .zip archives, or a single .csv/.jsonl/.ndjson log export, can be uploaded" : "");
   }
 
   function upload() {
@@ -200,12 +205,12 @@ function UploadTab({ id, onImported }: { id: string; onImported: () => void }) {
   return (
     <div>
       <div className="row">
-        <input type="file" accept=".tar.gz,.tgz,.tar,.zip,.csv" aria-label="Acquisition archive or CSV log export" onChange={(e) => pick(e.target.files?.[0] ?? null)} />
+        <input type="file" accept=".tar.gz,.tgz,.tar,.zip,.csv,.csv.gz,.jsonl,.jsonl.gz,.ndjson,.ndjson.gz" aria-label="Acquisition archive or log export" onChange={(e) => pick(e.target.files?.[0] ?? null)} />
         <button className="btn primary" onClick={upload} disabled={!file || !!msg || phase === "uploading" || phase === "extracting"}><Icon name="upload" />Upload</button>
       </div>
       <p className="muted" style={{ margin: "6px 0" }}>
-        The <code>.tar.gz</code> produced by the acquisition script, another <code>.tar</code>/<code>.zip</code> of evidence, or a single <code>.csv</code> log export
-        (e.g. Google Cloud Logs Explorer). It is kept as received and extracted on the server; you name the host before importing if the layout needs it.
+        The <code>.tar.gz</code> produced by the acquisition script, another <code>.tar</code>/<code>.zip</code> of evidence, or a single <code>.csv</code> / <code>.jsonl</code> / <code>.ndjson</code> log export
+        (e.g. Google Cloud Logs Explorer, Akamai SIEM CSV, or Anti-Agentic Shield SIEM). It is kept as received and extracted on the server; you name the host before importing if the layout needs it.
       </p>
       {phase === "uploading" && file && (
         <div className="row">
@@ -236,7 +241,8 @@ function SetupHelp({ open }: { open: boolean }) {
           <pre className="raw">{`<case folder>                <- enter this path above
   WEB01_20261124T071819Z_var_log/var_log/var/log/httpd/access_log
   WEB01_20261124T071819Z_etc_httpd/...
-  CLOUD01_gcp_logs/downloaded-logs-20260101-070000.csv`}</pre>
+  CLOUD01_gcp_logs/downloaded-logs-20260101-070000.csv
+  SHIELD01_siem/siem-events.jsonl`}</pre>
         </li>
         <li>
           The case folder must be inside a folder the running api allows (<code>IR_IMPORT_ROOTS</code>):

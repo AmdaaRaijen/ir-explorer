@@ -26,7 +26,7 @@ export function csvFields(rec: string): string[] {
 const unguard = (v: string) => (v.startsWith("'") ? v.slice(1) : v);
 
 /** physical lines grouped into CSV records: [line_no of the record's first line, record text] */
-async function* records(file: string): AsyncGenerator<[number, string]> {
+export async function* csvRecords(file: string): AsyncGenerator<[number, string]> {
   let start = 0, buf: string[] = [], quotes = 0;
   for await (const [no, l] of lines(file)) {
     if (!buf.length) start = no;
@@ -43,7 +43,7 @@ async function* records(file: string): AsyncGenerator<[number, string]> {
 /** a Google Cloud Logging CSV export (Logs Explorer "Download" as CSV): a .csv whose header has insertId, logName and timestamp */
 export async function isGcpCsv(file: string): Promise<boolean> {
   if (!/\.csv(?:\.gz)?$/i.test(file)) return false;
-  for await (const [, rec] of records(file)) {
+  for await (const [, rec] of csvRecords(file)) {
     const h = csvFields(rec).map(unguard);
     return ["insertId", "logName", "timestamp"].every((k) => h.includes(k));
   }
@@ -191,7 +191,7 @@ export async function ingestGcpCsv(c: DuckDBConnection, f: LogRef): Promise<numb
   const app = await c.createAppender("stage_gcp");
   let head: string[] | null = null, n = 0;
   try {
-    for await (const [no, rec] of records(f.storedPath)) {
+    for await (const [no, rec] of csvRecords(f.storedPath)) {
       const v = csvFields(rec).map(unguard);
       if (!head) { head = v; continue; }
       n++;
