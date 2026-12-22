@@ -65,7 +65,7 @@ export function registerSource(app: FastifyInstance) {
                   strftime(ctime AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%S.%fZ') AS ctime, stored_path IS NOT NULL AS has_content
            FROM x WHERE strpos(rest, '/') = 0 AND rest <> ''
            QUALIFY row_number() OVER (PARTITION BY rest ORDER BY (stored_path IS NOT NULL) DESC, acquisition_id) = 1),
-         sub AS (SELECT split_part(rest, '/', 1) AS name, count(DISTINCT split_part(rest, '/', 2)) AS child_count FROM x WHERE strpos(rest, '/') > 0 GROUP BY 1),
+         sub AS (SELECT split_part(rest, '/', 1) AS name, count(DISTINCT split_part(rest, '/', 2)) AS child_count FROM x WHERE strpos(rest, '/') > 0 AND split_part(rest, '/', 1) <> '' GROUP BY 1),
          g AS (SELECT COALESCE(own.name, sub.name) AS name, own.* EXCLUDE (name), COALESCE(sub.child_count, 0) AS child_count FROM own FULL JOIN sub ON own.name = sub.name)
          SELECT *, COALESCE(type, 'd') AS type2 FROM g ORDER BY (COALESCE(type, 'd') = 'd' OR child_count > 0) DESC, name LIMIT ${MAX_TREE + 1}`,
         [req.params.hostId, prefix, prefix.length + 1]);

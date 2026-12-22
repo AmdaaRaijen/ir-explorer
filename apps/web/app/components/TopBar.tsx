@@ -27,38 +27,71 @@ function ThemeToggle() {
 export default function TopBar() {
   const { id } = useParams<{ id?: string }>();
   const path = usePathname();
+  const [lastId, setLastId] = useState<string | null>(null);
   const [name, setName] = useState<string | null>(null);
   const [hostId, setHostId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (id) {
+      setLastId(id);
+      try { localStorage.setItem("ir-last-incident", id); } catch { /* ignore */ }
+      return;
+    }
+    if (path === "/parsers") {
+      const q = new URLSearchParams(window.location.search).get("incident");
+      let stored: string | null = null;
+      try { stored = localStorage.getItem("ir-last-incident"); } catch { /* ignore */ }
+      setLastId(q || stored);
+    } else {
+      setLastId(null);
+    }
+  }, [id, path]);
+
+  const activeId = id ?? (path === "/parsers" ? lastId ?? undefined : undefined);
+
   useEffect(() => {
     setName(null);
     setHostId(null);
-    if (!id) return;
-    api<{ name: string; hosts: { id: string }[] }>(`/api/incidents/${id}`).then((r) => { if (r.ok) { setName(r.data.name); setHostId(r.data.hosts[0]?.id ?? null); } }).catch(() => {});
-  }, [id]);
+    if (!activeId) return;
+    let live = true;
+    api<{ name: string; hosts: { id: string }[] }>(`/api/incidents/${activeId}`).then((r) => {
+      if (!live) return;
+      if (r.ok) {
+        setName(r.data.name);
+        setHostId(r.data.hosts[0]?.id ?? null);
+      } else if (!id && !r.err.down) {
+        setLastId(null);
+        try { localStorage.removeItem("ir-last-incident"); } catch { /* ignore */ }
+      }
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [activeId, id]);
+
+  const parsersHref = activeId ? `/parsers?incident=${encodeURIComponent(activeId)}` : "/parsers";
 
   return (
     <header className="topbar">
       <Link href="/" className="brand"><span className="mark" aria-hidden>IR</span>IR Explorer</Link>
       <nav className="crumbs" aria-label="Breadcrumb">
         <Link href="/">Incidents</Link>
-        {id && <><span aria-hidden>/</span><span className="cur">{name ?? id}</span></>}
+        {activeId && <><span aria-hidden>/</span><span className="cur">{name ?? activeId}</span></>}
       </nav>
       <nav className="tabs" aria-label="Incident sections">
-        {id && (
+        {activeId && (
           <>
-            <Link href={`/incidents/${id}`} aria-current={path === `/incidents/${id}` ? "page" : undefined}>Overview</Link>
-            <Link href={`/incidents/${id}/discover`} aria-current={path?.endsWith("/discover") ? "page" : undefined}>Discover</Link>
+            <Link href={`/incidents/${activeId}`} aria-current={path === `/incidents/${activeId}` ? "page" : undefined}>Overview</Link>
+            <Link href={`/incidents/${activeId}/discover`} aria-current={path?.endsWith("/discover") ? "page" : undefined}>Discover</Link>
             {hostId ? (
-              <Link href={`/incidents/${id}/source/${hostId}`} aria-current={path?.includes("/source/") ? "page" : undefined}>Source</Link>
+              <Link href={`/incidents/${activeId}/source/${hostId}`} aria-current={path?.includes("/source/") ? "page" : undefined}>Source</Link>
             ) : (
               <span aria-disabled="true" title="Import evidence first">Source</span>
             )}
-            <Link href={`/incidents/${id}/reports`} aria-current={path?.includes("/reports") ? "page" : undefined}>
+            <Link href={`/incidents/${activeId}/reports`} aria-current={path?.includes("/reports") ? "page" : undefined}>
               <Icon name="sparkles" size={13} style={{ marginRight: 5 }} />AI Reports
             </Link>
           </>
         )}
-        <Link href="/parsers" aria-current={path === "/parsers" ? "page" : undefined}>
+        <Link href={parsersHref} aria-current={path === "/parsers" ? "page" : undefined}>
           <Icon name="code" size={13} style={{ marginRight: 5 }} />Parsers
         </Link>
       </nav>

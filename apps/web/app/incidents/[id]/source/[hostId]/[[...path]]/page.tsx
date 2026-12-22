@@ -84,7 +84,7 @@ function TreeView({ incident, hostId, current, currentDir, filter, go }: { incid
                 <Icon name={isDir ? "folder" : "file"} size={14} className={`ico${isDir ? " dir" : ""}`} />
                 <button className={`tl${e.type === "f" && !e.has_content ? " dim" : ""}`} onClick={() => go(e.path)} title={e.type === "f" && !e.has_content ? `${e.path} (listing only)` : e.path}>{e.name}</button>
               </div>
-              {isDir && isOpen && render(e.path, depth + 1)}
+              {isDir && isOpen && e.path !== dir && depth < 64 && render(e.path, depth + 1)}
             </div>
           );
         })}

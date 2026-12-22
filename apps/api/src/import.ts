@@ -95,7 +95,11 @@ const TOP = new Set(["etc", "var", "tmp", "usr", "home", "root", "opt", "srv", "
 
 /** server-path base for a prefix dir: "" when its children are an absolute tree, else the dir name with _ as / */
 // shortcut: heuristic by child names; a prefix dir holding the contents of a dir that has a child named like a top-level dir (e.g. /var/log/tmp) is misread, upgrade to an explicit manifest.
-export const prefixBase = (name: string, children: string[]) => (children.some((c) => TOP.has(c)) ? "" : "/" + name.replace(/_/g, "/"));
+export const prefixBase = (name: string, children: string[]) => {
+  if (children.some((c) => TOP.has(c))) return "";
+  const clean = name.replace(/_+/g, "/").replace(/^\/+|\/+$/g, "");
+  return clean ? "/" + clean : "/_dir";
+};
 
 const sha256 = async (file: string) => {
   const h = createHash("sha256");
@@ -163,6 +167,7 @@ export async function walkTree(artifactDir: string, name = path.basename(artifac
     }
   };
   for (const e of await readdir(artifactDir, { withFileTypes: true })) {
+    if (e.name === "__MACOSX") continue;
     const abs = path.join(artifactDir, e.name);
     if (e.isDirectory()) await walk(abs, abs, prefixBase(e.name, await readdir(abs)));
     else if (e.isFile()) add(abs, `/_acq/${name}/${e.name}`, "f");

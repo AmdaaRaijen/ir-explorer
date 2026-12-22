@@ -39,6 +39,8 @@ describe("artifact scan and path stripping", () => {
     expect(prefixBase("var_www", ["etc", "httpd"])).toBe("");
     expect(prefixBase("tmp", ["tmp"])).toBe("");
     expect(prefixBase("var_log", ["audit", "secure"])).toBe("/var/log");
+    expect(prefixBase("__MACOSX", ["file"])).toBe("/MACOSX");
+    expect(prefixBase("_backup__2026_", ["a.txt"])).toBe("/backup/2026");
   });
   it("strips artifact folder and prefix dir from stored paths", async () => {
     const f = await walkTree(path.join(FIXTURE, "WEB01_20260101T000000Z_var_log"));

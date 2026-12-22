@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { incidentDb, rows } from "../src/db.js";
 import { appRelative } from "../src/source.js";
 import { idle } from "../src/import.js";
 import { buildApp } from "../src/server.js";
@@ -65,6 +66,15 @@ describe("tree", () => {
     expect((await get(`/hosts/${host}/tree?path=/nope`)).body.entries).toEqual([]);
     expect((await get(`/hosts/${host}/tree?path=relative`)).status).toBe(400);
     expect((await get(`/hosts/nohost/tree?path=/`)).body.entries).toEqual([]);
+    await app.close();
+  });
+
+  it("ignores malformed leading double-slash paths instead of returning an empty-name root loop", async () => {
+    const { app, get, host } = await setup();
+    const inc = await incidentDb("src");
+    await rows(inc, `INSERT INTO files (id, host_id, acquisition_id, path, stored_path, type) VALUES ('bad1', $1, 'a1', '///MACOSX/._foo.json', NULL, 'f')`, [host]);
+    const r = await get(`/hosts/${host}/tree?path=/`);
+    expect(r.body.entries.some((e: any) => e.name === "" || e.path === "/")).toBe(false);
     await app.close();
   });
 
