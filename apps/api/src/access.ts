@@ -16,9 +16,16 @@ export function dedupeRotations(paths: string[]) {
   return { keep: paths.filter((p) => !skipped.includes(p)), skipped };
 }
 
+const isAllZero = (b: Buffer) => {
+  for (let i = 0; i < b.length; i++) if (b[i] !== 0) return false;
+  return b.length > 0;
+};
+
 /**
  * Yields [line_no, line] with exact 1-based numbering. Done in Node, not read_csv: read_csv (DuckDB 2.0.1)
  * rejects invalid UTF-8 outright and gives no file_row_number for CSV, so numbering could not be proven.
+ * Scans only newly arrived chunks (O(N), never re-scanning accumulated prefix) and skips pure-NUL padding blocks
+ * left by pre-allocated/truncated downloads while preserving embedded NUL bytes inside real log lines.
  * shortcut: invalid UTF-8 bytes become U+FFFD and a trailing \r is stripped; upgrade to latin1 fallback if byte-exact messages are needed.
  */
 export async function* lines(file: string): AsyncGenerator<[number, string]> {
@@ -26,15 +33,34 @@ export async function* lines(file: string): AsyncGenerator<[number, string]> {
   const stream = file.endsWith(".gz") ? src.pipe(createGunzip()) : src;
   src.on("error", (e) => stream.destroy(e));
   const dec = new StringDecoder("utf8");
-  let rest = "";
+  const restParts: string[] = [];
   let n = 0;
   for await (const chunk of stream) {
-    const parts = (rest + dec.write(chunk as Buffer)).split("\n");
-    rest = parts.pop()!;
-    for (const l of parts) yield [++n, l.endsWith("\r") ? l.slice(0, -1) : l];
+    const buf = chunk as Buffer;
+    // Skip pure 0x00 chunks (pre-allocated/truncated file tail) so a multi-hundred-MB zero tail never OOMs.
+    if (isAllZero(buf)) continue;
+    const text = dec.write(buf);
+    let pos = 0;
+    for (;;) {
+      const nl = text.indexOf("\n", pos);
+      if (nl < 0) break;
+      const seg = text.slice(pos, nl);
+      const l = restParts.length ? (restParts.push(seg), restParts.join("")) : seg;
+      if (restParts.length) restParts.length = 0;
+      yield [++n, l.endsWith("\r") ? l.slice(0, -1) : l];
+      pos = nl + 1;
+    }
+    if (pos < text.length) restParts.push(text.slice(pos));
   }
-  rest += dec.end();
-  if (rest) yield [++n, rest.endsWith("\r") ? rest.slice(0, -1) : rest];
+  const end = dec.end();
+  if (end) restParts.push(end);
+  if (restParts.length) {
+    let l = restParts.join("");
+    if (l.endsWith("\r")) l = l.slice(0, -1);
+    // Strip trailing NUL-byte padding on the final line (e.g. a mid-line truncated write followed by 0x00 fill)
+    if (l.endsWith("\0")) l = l.replace(/\0+$/, "");
+    if (l) yield [++n, l];
+  }
 }
 
 // combined or common format; trailing extra fields tolerated. RE2: no lookarounds.

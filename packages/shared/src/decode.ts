@@ -20,18 +20,24 @@ function utf8Len(b: Uint8Array, i: number): number {
   return 0;
 }
 
+const ENC = new TextEncoder();
+const DEC = new TextDecoder("utf-8");
+
 /** per sequence: valid UTF-8 sequences are decoded as UTF-8, every other byte as latin1 (byte -> U+00XX) */
 export function bytesToText(b: Uint8Array): string {
   let s = "";
-  const dec = new TextDecoder("utf-8");
+  let runStart = 0;
   for (let i = 0; i < b.length; ) {
     const n = utf8Len(b, i);
-    if (n === 0) s += String.fromCharCode(b[i++]);
-    else {
-      s += dec.decode(b.subarray(i, i + n));
+    if (n === 0) {
+      if (i > runStart) s += DEC.decode(b.subarray(runStart, i));
+      s += String.fromCharCode(b[i++]);
+      runStart = i;
+    } else {
       i += n;
     }
   }
+  if (runStart < b.length) s += DEC.decode(b.subarray(runStart));
   return s;
 }
 
@@ -42,8 +48,8 @@ const isHex2 = (s: string) => /^[0-9a-fA-F]{2}$/.test(s);
  * (`\\`, `\"`, `\xhh`), then bytesToText. Never throws.
  */
 export function percentDecode(s: string, o: { plus?: boolean; apache?: boolean } = {}): string {
+  if (!s.includes("%") && !(o.plus && s.includes("+")) && !(o.apache && s.includes("\\"))) return s;
   const out: number[] = [];
-  const enc = new TextEncoder();
   for (let i = 0; i < s.length; ) {
     const c = s[i];
     if (c === "%" && isHex2(s.slice(i + 1, i + 3))) {
@@ -59,9 +65,15 @@ export function percentDecode(s: string, o: { plus?: boolean; apache?: boolean }
       out.push(32);
       i++;
     } else {
-      const ch = String.fromCodePoint(s.codePointAt(i)!);
-      out.push(...enc.encode(ch));
-      i += ch.length;
+      const code = s.charCodeAt(i);
+      if (code < 0x80) {
+        out.push(code);
+        i++;
+      } else {
+        const ch = String.fromCodePoint(s.codePointAt(i)!);
+        out.push(...ENC.encode(ch));
+        i += ch.length;
+      }
     }
   }
   return bytesToText(Uint8Array.from(out));

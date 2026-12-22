@@ -5,17 +5,30 @@ import { lines, type LogRef } from "./access.js";
 /** RFC 4180 fields of one complete record (quoted fields may hold commas, "" and newlines) */
 export function csvFields(rec: string): string[] {
   const out: string[] = [];
-  let cur = "", q = false;
-  for (let i = 0; i < rec.length; i++) {
-    const ch = rec[i];
-    if (q) {
-      if (ch !== '"') cur += ch;
-      else if (rec[i + 1] === '"') { cur += '"'; i++; } else q = false;
-    } else if (ch === '"') q = true;
-    else if (ch === ",") { out.push(cur); cur = ""; }
-    else cur += ch;
+  const len = rec.length;
+  let i = 0;
+  for (;;) {
+    if (i < len && rec[i] === '"') {
+      i++;
+      let cur = "";
+      while (i < len) {
+        const q = rec.indexOf('"', i);
+        if (q < 0) { cur += rec.slice(i); i = len; break; }
+        cur += rec.slice(i, q);
+        if (rec[q + 1] === '"') { cur += '"'; i = q + 2; }
+        else { i = q + 1; break; }
+      }
+      out.push(cur);
+      const comma = rec.indexOf(",", i);
+      if (comma < 0) break;
+      i = comma + 1;
+    } else {
+      const comma = rec.indexOf(",", i);
+      if (comma < 0) { out.push(rec.slice(i)); break; }
+      out.push(rec.slice(i, comma));
+      i = comma + 1;
+    }
   }
-  out.push(cur);
   return out;
 }
 
