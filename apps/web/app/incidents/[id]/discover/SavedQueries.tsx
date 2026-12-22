@@ -132,11 +132,9 @@ export default function SavedQueries({ incidentId, hosts, items, setItems, curre
         return (
           <div key={sq.id} className={`sq-item${sq.id === activeId ? " active" : ""}`}>
             <button type="button" className="sq-load" onClick={() => { setActiveId(sq.id); onApply(sq); setOpen(null); }}>
-              <div className="sq-top">
-                <span className="sq-name">{sq.name}</span>
-                {meta.length > 0 && <span className="sq-meta">{meta.join(" · ")}</span>}
-              </div>
+              <div className="sq-name">{sq.name}</div>
               <div className="sq-q" title={sq.q || "(all events)"}>{sq.q || "(all events)"}</div>
+              {meta.length > 0 && <div className="sq-meta" title={meta.join(" · ")}>{meta.join(" · ")}</div>}
             </button>
             <button type="button" className="btn sm icon ghost sq-del" aria-label={`Delete ${sq.name}`} title="Delete saved query" onClick={() => void remove(sq)}>
               <Icon name="trash" size={13} />

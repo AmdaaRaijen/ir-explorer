@@ -59,11 +59,28 @@ function Discover() {
 
   const [draft, setDraft] = useState(q);
   const [indexDraft, setIndexDraft] = useState(index);
+  const [idxOpen, setIdxOpen] = useState(false);
+  const [idxFilter, setIdxFilter] = useState(false);
+  const [idxHi, setIdxHi] = useState(-1);
+  const idxWrapRef = useRef<HTMLDivElement>(null);
+  const idxRef = useRef<HTMLInputElement>(null);
   const [fromD, setFromD] = useState("");
   const [toD, setToD] = useState("");
   useEffect(() => setDraft(q), [q]);
   useEffect(() => setIndexDraft(index), [index]);
   useEffect(() => { setFromD(from ? fmtTime(from, tz) : ""); setToD(to ? fmtTime(to, tz) : ""); }, [from, to, tz]);
+  useEffect(() => {
+    if (!idxOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (!(e.target instanceof Node && idxWrapRef.current?.contains(e.target))) {
+        setIdxOpen(false);
+        setIdxFilter(false);
+        setIdxHi(-1);
+      }
+    };
+    window.addEventListener("pointerdown", onDown, true);
+    return () => window.removeEventListener("pointerdown", onDown, true);
+  }, [idxOpen]);
 
   const [fields, setFields] = useState<Field[]>([]);
   const [indices, setIndices] = useState<IndicesResult["indices"]>([]);
@@ -189,6 +206,14 @@ function Discover() {
   // a new index starts from its own default columns
   const indexPatch = (v: string): Record<string, string> => { const n = v.trim() === "*" ? "" : v.trim(); return n !== index ? { index: n, cols: "" } : {}; };
   const commitIndex = (v: string) => { const p = indexPatch(v); if (Object.keys(p).length) setParams(p); };
+  const pickIndex = (pattern: string) => {
+    const val = pattern === "*" ? "" : pattern;
+    setIndexDraft(val);
+    setIdxOpen(false);
+    setIdxFilter(false);
+    setIdxHi(-1);
+    commitIndex(val);
+  };
 
   const applySaved = (sq: SavedQuery) => {
     const patch: Record<string, string> = {
@@ -215,6 +240,17 @@ function Discover() {
   }
 
   const datasets = useMemo(() => indices.map((i) => i.name), [indices]);
+  const idxAll = useMemo(
+    () => indexSuggestions(datasets).map((pattern) => ({
+      pattern,
+      count: indices.filter((i) => matchIndex(pattern, i.name)).reduce((n, i) => n + i.count, 0),
+    })),
+    [datasets, indices],
+  );
+  const idxOptions = useMemo(() => {
+    const needle = idxFilter ? indexDraft.trim().toLowerCase() : "";
+    return needle ? idxAll.filter((o) => o.pattern.toLowerCase().includes(needle)) : idxAll;
+  }, [idxAll, idxFilter, indexDraft]);
   const matched = indices.filter((i) => matchIndex(index, i.name));
   // "-" = the user removed every column (an empty param means "defaults")
   const cols = colsParam ? colsParam.split(",").filter((c) => c && c !== "-") : defaultCols(index, datasets);
@@ -360,13 +396,65 @@ function Discover() {
   return (
     <main className="discover-main" data-agent={agentMode ? "1" : undefined}>
       <div className="qrow">
-        <form onSubmit={(e) => { e.preventDefault(); setParams({ ...indexPatch(indexDraft), q: draft }); }} className="qbar" role="search">
-          <input className="input mono idx-in" value={indexDraft} onChange={(e) => setIndexDraft(e.target.value)} onBlur={() => commitIndex(indexDraft)}
-            list="ir-indices" spellCheck={false} autoComplete="off" placeholder="* (all)" aria-label="Index pattern" title="Index pattern over event.dataset, like a Kibana data view: apache.access*, system.*, a,b" />
-          <datalist id="ir-indices">
-            {/* Chrome shows only the label, not the value: the label carries the pattern too */}
-            {indexSuggestions(datasets).map((s) => <option key={s} value={s}>{`${s}  (${indices.filter((i) => matchIndex(s, i.name)).reduce((n, i) => n + i.count, 0).toLocaleString("en-US")} events)`}</option>)}
-          </datalist>
+        <form onSubmit={(e) => { e.preventDefault(); setIdxOpen(false); setIdxFilter(false); setIdxHi(-1); setParams({ ...indexPatch(indexDraft), q: draft }); }} className="qbar" role="search">
+          <div ref={idxWrapRef} className="idx-wrap">
+            <input ref={idxRef} className="input mono idx-in" value={indexDraft}
+              onFocus={() => { setIdxOpen(true); setIdxFilter(false); setIdxHi(-1); }}
+              onClick={() => { setIdxOpen(true); setIdxFilter(false); }}
+              onChange={(e) => { setIndexDraft(e.target.value); setIdxOpen(true); setIdxFilter(true); setIdxHi(-1); }}
+              onBlur={(e) => {
+                if (e.relatedTarget instanceof Node && idxWrapRef.current?.contains(e.relatedTarget)) return;
+                setIdxOpen(false);
+                setIdxFilter(false);
+                setIdxHi(-1);
+                commitIndex(indexDraft);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowDown" && idxOptions.length) {
+                  e.preventDefault();
+                  setIdxOpen(true);
+                  setIdxHi((i) => (i + 1) % idxOptions.length);
+                } else if (e.key === "ArrowUp" && idxOptions.length) {
+                  e.preventDefault();
+                  setIdxOpen(true);
+                  setIdxHi((i) => (i <= 0 ? idxOptions.length - 1 : i - 1));
+                } else if (e.key === "Enter" && idxOpen && idxHi >= 0 && idxOptions[idxHi]) {
+                  e.preventDefault();
+                  pickIndex(idxOptions[idxHi].pattern);
+                } else if (e.key === "Escape" && idxOpen) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setIdxOpen(false);
+                  setIdxFilter(false);
+                  setIdxHi(-1);
+                }
+              }}
+              role="combobox" aria-expanded={idxOpen} aria-controls="ir-idx-menu" aria-autocomplete="list"
+              spellCheck={false} autoComplete="off" placeholder="* (all)" aria-label="Index pattern"
+              title="Index pattern over event.dataset, like a Kibana data view: apache.access*, system.*, a,b" />
+            <button type="button" className="idx-btn" aria-label="Show index list" aria-expanded={idxOpen} tabIndex={-1}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => { setIdxOpen((o) => !o); setIdxFilter(false); setIdxHi(-1); idxRef.current?.focus(); }}>
+              <Icon name="chevronDown" size={12} />
+            </button>
+            {idxOpen && (
+              <div id="ir-idx-menu" className="idx-menu" role="listbox" aria-label="Index patterns">
+                {idxOptions.length === 0 ? <div className="idx-empty">Custom pattern — press Enter</div> : idxOptions.map((o, i) => {
+                  const active = (o.pattern === "*" && index === "") || o.pattern === index;
+                  return (
+                    <button key={o.pattern} type="button" role="option" aria-selected={active}
+                      className={`idx-opt${active ? " active" : ""}${idxHi === i ? " hi" : ""}`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onMouseEnter={() => setIdxHi(i)}
+                      onClick={() => pickIndex(o.pattern)}>
+                      <span className="mono">{o.pattern === "*" ? "* (all)" : o.pattern}</span>
+                      <span className="c">{o.count.toLocaleString("en-US")}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
           <span className="lead" aria-hidden><Icon name="search" /></span>
           <input ref={qRef} className="input q-in" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} autoComplete="off"
             placeholder="Search events (KQL)" aria-label="Query" />
