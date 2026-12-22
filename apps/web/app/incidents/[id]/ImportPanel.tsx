@@ -22,7 +22,7 @@ const join = (dir: string, name: string) => {
 const rel = (root: string, p: string) => (p.startsWith(root) ? p.slice(root.length).replace(/^[\\/]/, "") || "." : p);
 /** a host name from an upload or folder name: WEB01_20261124T071819Z.tar.gz -> WEB01, PROJ-downloaded-logs-20260101-070000.csv -> PROJ */
 const hostGuess = (name: string) =>
-  name.replace(/\.(?:tar\.gz|tgz|tar|zip|csv(?:\.gz)?|jsonl(?:\.gz)?|ndjson(?:\.gz)?)$/i, "").replace(/-?downloaded-logs.*$/, "").split("_")[0].replace(/[^A-Za-z0-9.-]/g, "") || "HOST";
+  name.replace(/\.(?:tar\.gz|tgz|tar|zip|csv(?:\.gz)?|json(?:\.gz)?|jsonl(?:\.gz)?|ndjson(?:\.gz)?)$/i, "").replace(/-?downloaded-logs.*$/, "").split("_")[0].replace(/[^A-Za-z0-9.-]/g, "") || "HOST";
 
 /**
  * Shown when the folder is not laid out as <HOST>_<kind> folders: what is wrong, and the fixes that need no file changes
@@ -38,7 +38,8 @@ function FormatCheck({ preview, path, root, nameHint, open, importAs }: {
     suspect.length === 1 ? suspect[0].name
     : preview.looseFiles.some((f) => /akamai/i.test(f)) ? "akamai_siem"
     : preview.looseFiles.some((f) => /aurora|postgres/i.test(f)) ? "postgresql"
-    : preview.looseFiles.some((f) => /\.(?:jsonl|ndjson)(?:\.gz)?$/i.test(f)) ? "siem"
+    : preview.looseFiles.some((f) => /xql|cortex/i.test(f)) ? "cortex_xdr"
+    : preview.looseFiles.some((f) => /\.(?:json|jsonl|ndjson)(?:\.gz)?$/i.test(f)) ? "siem"
     : "evidence",
   );
   if (usable && !suspect.length && !preview.looseFiles.length && !preview.unmatched.length) return null;
@@ -80,7 +81,7 @@ function FormatCheck({ preview, path, root, nameHint, open, importAs }: {
           {!valid && <span className="err-text">Host: letters, digits, . and - (no _). Kind: letters, digits, _ . -</span>}
         </form>
       )}
-      {offerAs && <p className="hint">Importing the same host and kind again replaces that acquisition, so give each distinct one its own kind.</p>}
+      {offerAs && <p className="hint">Importing the same host and kind again replaces that acquisition, so give each distinct one its own kind. Need a custom log format? <a href="/parsers">Create a VRL parser</a> first.</p>}
       <details style={{ marginTop: 8 }}>
         <summary>Or fix the files and import again</summary>
         <p className="hint">
@@ -166,7 +167,7 @@ function UploadTab({ id, onImported }: { id: string; onImported: () => void }) {
   function pick(f: File | null) {
     setFile(f);
     setPhase("idle");
-    setMsg(f && !/\.(?:tar\.gz|tgz|tar|zip|csv(?:\.gz)?|jsonl(?:\.gz)?|ndjson(?:\.gz)?)$/i.test(f.name) ? "Only .tar.gz, .tgz, .tar and .zip archives, or a single .csv/.jsonl/.ndjson log export, can be uploaded" : "");
+    setMsg(f && !/\.(?:tar\.gz|tgz|tar|zip|csv(?:\.gz)?|json(?:\.gz)?|jsonl(?:\.gz)?|ndjson(?:\.gz)?)$/i.test(f.name) ? "Only .tar.gz, .tgz, .tar and .zip archives, or a single .csv/.json/.jsonl/.ndjson log export, can be uploaded" : "");
   }
 
   function upload() {
@@ -206,12 +207,12 @@ function UploadTab({ id, onImported }: { id: string; onImported: () => void }) {
   return (
     <div>
       <div className="row">
-        <input type="file" accept=".tar.gz,.tgz,.tar,.zip,.csv,.csv.gz,.jsonl,.jsonl.gz,.ndjson,.ndjson.gz" aria-label="Acquisition archive or log export" onChange={(e) => pick(e.target.files?.[0] ?? null)} />
+        <input type="file" accept=".tar.gz,.tgz,.tar,.zip,.csv,.csv.gz,.json,.json.gz,.jsonl,.jsonl.gz,.ndjson,.ndjson.gz" aria-label="Acquisition archive or log export" onChange={(e) => pick(e.target.files?.[0] ?? null)} />
         <button className="btn primary" onClick={upload} disabled={!file || !!msg || phase === "uploading" || phase === "extracting"}><Icon name="upload" />Upload</button>
       </div>
       <p className="muted" style={{ margin: "6px 0" }}>
-        The <code>.tar.gz</code> produced by the acquisition script, another <code>.tar</code>/<code>.zip</code> of evidence, or a single <code>.csv</code> / <code>.jsonl</code> / <code>.ndjson</code> log export
-        (e.g. Google Cloud Logs Explorer, Akamai SIEM CSV, or Anti-Agentic Shield SIEM). It is kept as received and extracted on the server; you name the host before importing if the layout needs it.
+        The <code>.tar.gz</code> produced by the acquisition script, another <code>.tar</code>/<code>.zip</code> of evidence, or a single <code>.csv</code> / <code>.json</code> / <code>.jsonl</code> / <code>.ndjson</code> log export
+        (e.g. Google Cloud Logs Explorer, Akamai SIEM, Cortex XDR XQL, or Anti-Agentic Shield SIEM). It is kept as received and extracted on the server; you name the host before importing if the layout needs it.
       </p>
       {phase === "uploading" && file && (
         <div className="row">

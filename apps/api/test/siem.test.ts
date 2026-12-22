@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { incidentDb, rows } from "../src/db.js";
 import { idle } from "../src/import.js";
 import { buildApp } from "../src/server.js";
-import { akamaiJsonFields, awsWafFields, decodeAkamaiRuleList, isSiemJsonl, k8sAuditFields, siemDataset, siemFields, sniffJsonl } from "../src/siem.js";
+import { akamaiJsonFields, awsWafFields, cortexXqlFields, cortexXqlTimestamp, decodeAkamaiRuleList, isSiemJsonl, k8sAuditFields, siemDataset, siemFields, sniffJsonl } from "../src/siem.js";
 import { useTmp } from "./helpers.js";
 
 const t = useTmp();
@@ -514,6 +514,59 @@ describe("Anti-Agentic Shield SIEM JSONL", () => {
     ).json();
     expect(hit.total).toBe(1);
     expect(hit.rows[0]["rule.id"]).toBe("IPBLOCK | 942100");
+    await app.close();
+  });
+
+  it("uploads and imports Palo Alto Cortex XDR XQL (.json.gz) into cortex.xdr with ECS + extra.* columns", async () => {
+    const xqlRec = JSON.stringify({
+      _time: "Dec 15 2026 17:50:00",
+      agent_hostname: "MAIL01-TEST",
+      actor_process_image_name: "perl",
+      action_process_image_name: "sh",
+      action_process_image_path: "/bin/sh",
+      action_process_image_command_line: "sh -c id > /tmp/out.txt",
+      _product: "XDR agent",
+      _vendor: "PANW",
+      insert_timestamp: "Dec 15 2026 17:52:02",
+    });
+
+    expect(cortexXqlTimestamp("Dec 15 2026 17:50:00")).toBe("2026-12-15T17:50:00.000Z");
+    expect(cortexXqlFields(JSON.parse(xqlRec))).toMatchObject({
+      "event.module": "PANW",
+      "service.name": "XDR agent",
+      "host.hostname": "MAIL01-TEST",
+      "process.name": "sh",
+      "event.action": "process_start",
+    });
+
+    const app = buildApp();
+    await app.inject({ method: "POST", url: "/api/incidents", payload: { name: "CortexXql" } });
+    const up = await app.inject({
+      method: "PUT",
+      url: "/api/incidents/cortexxql/uploads?name=XQL-QUERY-0001.json.gz",
+      payload: gzipSync(xqlRec + "\n"),
+      headers: { "content-type": "application/octet-stream" },
+    });
+    expect(up.statusCode).toBe(201);
+    await idle("cortexxql");
+
+    const imp = await app.inject({
+      method: "POST",
+      url: "/api/incidents/cortexxql/import",
+      payload: { path: up.json().extractedPath, as: "XDR01_cortex_xdr" },
+    });
+    expect(imp.statusCode).toBe(202);
+    await idle("cortexxql");
+
+    const idx = (await app.inject({ url: "/api/incidents/cortexxql/events/indices" })).json();
+    expect(idx.indices).toEqual([{ name: "cortex.xdr", count: 1 }]);
+    const hit = (
+      await app.inject({
+        url: "/api/incidents/cortexxql/events/search",
+        query: { q: 'event.dataset:cortex.xdr AND host.hostname:"MAIL01-TEST" AND extra.actor_process_image_name:perl AND extra.action_process_image_command_line:*tmp*' },
+      })
+    ).json();
+    expect(hit.total).toBe(1);
     await app.close();
   });
 });

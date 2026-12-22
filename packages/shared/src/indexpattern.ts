@@ -35,6 +35,7 @@ const DEFAULT_COLS: [RegExp, string[]][] = [
   [/^gcp\./, ["log.level", "event.action", "event.outcome", "cloud.instance.id", "message"]],
   [/^akamai\./, ["event.action", "source.ip", "source.geo.country_iso_code", "host.hostname", "http.request.method", "http.response.status_code", "rule.category", "url.decoded"]],
   [/^dynatrace\./, ["log.level", "service.name", "source.ip", "device.id", "http.request.method", "http.response.status_code", "url.path", "message"]],
+  [/^cortex\./, ["host.hostname", "process.name", "user.name", "extra.actor_process_image_name", "extra.action_process_image_command_line", "message"]],
   [/^aws\.waf/, ["event.action", "source.ip", "source.geo.country_iso_code", "host.hostname", "http.request.method", "rule.id", "rule.name", "url.decoded"]],
   [/^kubernetes\.audit/, ["service.name", "event.action", "event.outcome", "http.response.status_code", "user.name", "source.ip", "kubernetes.namespace", "kubernetes.resource", "kubernetes.resource_name", "url.path"]],
   [/^anti_agentic\./, ["log.level", "rule.id", "anti_agentic.actor_class", "source.ip", "http.request.method", "url.path", "anti_agentic.session_state", "message"]],

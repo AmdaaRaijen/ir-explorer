@@ -17,9 +17,9 @@ const uploadDir = (incident: string, uploadId: string) => path.join(dataDir(), "
 /** a plain file name: no directories, only [A-Za-z0-9._-] */
 export const sanitizeName = (n: string) => path.basename(n.replace(/\\/g, "/")).replace(/[^\w.\-]/g, "_").replace(/^\.+/, "_");
 
-// archives are extracted; a single .csv or .jsonl/.ndjson log export is uploaded on its own and copied into extracted/ as is
-const SINGLE = /\.(?:csv|jsonl|ndjson)(?:\.gz)?$/i;
-const ALLOWED = /\.(?:tar\.gz|tgz|tar|zip|csv|jsonl|ndjson|csv\.gz|jsonl\.gz|ndjson\.gz)$/i;
+// archives are extracted; a single .csv or .json/.jsonl/.ndjson log export is uploaded on its own and copied into extracted/ as is
+const SINGLE = /\.(?:csv|jsonl|ndjson|json)(?:\.gz)?$/i;
+const ALLOWED = /\.(?:tar\.gz|tgz|tar|zip|csv|jsonl|ndjson|json|csv\.gz|jsonl\.gz|ndjson\.gz|json\.gz)$/i;
 
 async function isGzip(file: string) {
   const fh = await open(file, "r");
@@ -79,7 +79,7 @@ export function registerUploads(app: FastifyInstance) {
       const cat = await catalogDb();
       if (!(await rows(cat, `SELECT 1 FROM incidents WHERE id = $1`, [req.params.id])).length) return reply.code(404).send({ error: "not found" });
       const name = sanitizeName(req.query.name ?? "");
-      if (!name || !ALLOWED.test(name)) return reply.code(400).send({ error: "only .tar.gz, .tgz, .tar and .zip archives, or a single .csv/.jsonl/.ndjson log export, can be uploaded" });
+      if (!name || !ALLOWED.test(name)) return reply.code(400).send({ error: "only .tar.gz, .tgz, .tar and .zip archives, or a single .csv/.json/.jsonl/.ndjson log export, can be uploaded" });
       const limit = maxBytes();
       const declared = Number(req.headers["content-length"] ?? 0);
       if (declared > limit) return reply.code(413).send({ error: `upload exceeds the limit of ${limit} bytes (IR_UPLOAD_MAX_GB)` });

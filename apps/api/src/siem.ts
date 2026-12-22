@@ -3,7 +3,7 @@ import { decodeLoggedUrl, urlBase64Parts } from "@ir/shared";
 import { lines, type LogRef } from "./access.js";
 
 const JSONL_FILE = /\.(?:jsonl|ndjson)(?:[-.]\d{1,8})?(?:\.gz)?$/i;
-const JSONL_OR_LOG = /(?:\.(?:jsonl|ndjson|log)(?:[-.]\d{1,8})?|-ds)(?:\.gz)?$/i;
+const JSONL_OR_LOG = /(?:\.(?:jsonl|ndjson|json|log)(?:[-.]\d{1,8})?|-ds)(?:\.gz)?$/i;
 const MACOS_META = /(?:^|[\\/])__MACOSX(?:[\\/]|$)|(?:^|[\\/])\._/;
 const ISO_TS = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/i;
 
@@ -44,9 +44,18 @@ const isK8sAuditRec = (o: unknown): o is Record<string, any> =>
 const isAkamaiJsonRec = (o: unknown): o is Record<string, any> =>
   isRec(o) && o.type === "akamai_siem" && isRec(o.attackData) && isRec(o.httpMessage);
 
-export type JsonlKind = "siem" | "aws_waf" | "k8s_audit" | "akamai_json";
+const isCortexXqlRec = (o: unknown): o is Record<string, any> =>
+  isRec(o) &&
+  (typeof o._time === "string" || typeof o._time === "number") &&
+  (o._vendor === "PANW" ||
+    typeof o._product === "string" ||
+    typeof o.agent_hostname === "string" ||
+    typeof o.action_process_image_name === "string" ||
+    typeof o.actor_process_image_name === "string");
 
-/** sniff the first non-empty line of a `.jsonl`/`.ndjson`/`.log`/`-ds.gz` file to classify structured JSONL logs */
+export type JsonlKind = "siem" | "aws_waf" | "k8s_audit" | "akamai_json" | "cortex_xql";
+
+/** sniff the first non-empty line of a `.jsonl`/`.ndjson`/`.json`/`.log`/`-ds.gz` file to classify structured JSONL logs */
 export async function sniffJsonl(file: string): Promise<JsonlKind | null> {
   if (MACOS_META.test(file) || !JSONL_OR_LOG.test(file)) return null;
   try {
@@ -59,6 +68,7 @@ export async function sniffJsonl(file: string): Promise<JsonlKind | null> {
       if (isAwsWafRec(o)) return "aws_waf";
       if (isK8sAuditRec(o)) return "k8s_audit";
       if (isAkamaiJsonRec(o)) return "akamai_json";
+      if (isCortexXqlRec(o)) return "cortex_xql";
       return null;
     }
   } catch {
@@ -316,6 +326,71 @@ export function akamaiJsonFields(o: Record<string, any>): Record<string, string 
   };
 }
 
+const XQL_MON_TS = /^[A-Z][a-z]{2}\s+\d{1,2}\s+\d{4}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?$/;
+
+/** parse Cortex XDR / XSIAM XQL timestamp (`"Dec 15 2026 17:50:00"`, ISO-8601, or epoch s/ms) as UTC ISO */
+export function cortexXqlTimestamp(v: unknown): string | undefined {
+  if (typeof v === "number" && Number.isFinite(v)) {
+    const ms = v >= 1e12 ? v : v >= 1e9 ? v * 1000 : NaN;
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+  }
+  const s = str(v)?.trim();
+  if (!s) return undefined;
+  if (/^\d{10,13}$/.test(s)) {
+    const ms = Number(s) * (s.length >= 13 ? 1 : 1000);
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+  }
+  const iso = validIso(s);
+  if (iso) return new Date(Date.parse(iso)).toISOString();
+  if (XQL_MON_TS.test(s)) {
+    const t = Date.parse(`${s} UTC`);
+    return Number.isNaN(t) ? undefined : new Date(t).toISOString();
+  }
+  const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)$/.exec(s);
+  if (m) {
+    const t = Date.parse(`${m[1]}T${m[2]}Z`);
+    return Number.isNaN(t) ? undefined : new Date(t).toISOString();
+  }
+  return undefined;
+}
+
+/** extract flat ECS columns + full `extra` JSON (for arbitrary XQL query columns) from one Cortex XDR XQL record */
+export function cortexXqlFields(o: Record<string, any>): Record<string, string | undefined> {
+  const firstStr = (...vals: unknown[]) => vals.map((v) => (Array.isArray(v) ? str(v[0]) : str(v))).find(Boolean);
+  const urlOrig = firstStr(o.action_network_http_url, o.dst_url, o.url);
+  const qIdx = urlOrig?.indexOf("?") ?? -1;
+  const action = firstStr(o.event_sub_type, o.event_type) ?? (str(o.action_process_image_name) ? "process_start" : undefined);
+
+  const extra: Record<string, string> = {};
+  for (const [k, v] of Object.entries(o)) {
+    if (v === null || v === undefined || v === "") continue;
+    extra[k] = typeof v === "object" ? JSON.stringify(v) : String(v);
+  }
+
+  return {
+    "log.level": firstStr(o.severity, o.alert_severity),
+    "event.kind": o.alert_name || o.bioc_name ? "alert" : "event",
+    "event.module": firstStr(o._vendor, "cortex_xdr"),
+    "event.action": action,
+    "service.name": firstStr(o._product, "cortex_xdr"),
+    "host.hostname": firstStr(o.agent_hostname, o.host_metadata_hostname, o.endpoint_name),
+    "process.name": firstStr(o.action_process_image_name, o.actor_process_image_name),
+    "process.pid": pos(o.action_process_os_pid) ?? pos(o.actor_process_os_pid),
+    "user.name": firstStr(o.action_process_username, o.actor_process_username, o.os_actor_effective_username, o.auth_domain_user),
+    "source.ip": firstStr(o.action_remote_ip, o.action_external_ip, o.actor_remote_ip, o.src_ip),
+    "source.port": pos(o.action_remote_port) ?? pos(o.src_port),
+    "destination.ip": firstStr(o.action_local_ip, o.dst_ip, o.agent_ip_addresses),
+    "destination.port": pos(o.action_local_port) ?? pos(o.dst_port),
+    "rule.name": firstStr(o.alert_name, o.bioc_name),
+    "url.original": urlOrig,
+    "url.path": urlOrig ? (qIdx >= 0 ? urlOrig.slice(0, qIdx) : urlOrig) : undefined,
+    "url.query": urlOrig && qIdx >= 0 ? urlOrig.slice(qIdx + 1) || undefined : undefined,
+    "url.decoded": urlOrig ? decodeLoggedUrl(urlOrig) : undefined,
+    "ir.url.base64": urlOrig ? (urlBase64Parts(urlOrig) ?? undefined) : undefined,
+    extra: Object.keys(extra).length ? JSON.stringify(extra) : undefined,
+  };
+}
+
 const COLS: [string, string][] = [
   ["log.level", "VARCHAR"], ["event.kind", "VARCHAR"], ["event.module", "VARCHAR"], ["event.action", "VARCHAR"],
   ["event.outcome", "VARCHAR"], ["event.severity", "INTEGER"], ["event.risk_score", "INTEGER"],
@@ -335,7 +410,7 @@ const COLS: [string, string][] = [
   ["anti_agentic.actor_class", "VARCHAR"], ["anti_agentic.agentic_confidence", "INTEGER"], ["anti_agentic.offensive_score", "INTEGER"],
   ["anti_agentic.score_delta", "INTEGER"], ["anti_agentic.session_state", "VARCHAR"], ["anti_agentic.deception_profile", "VARCHAR"],
   ["anti_agentic.mode", "VARCHAR"], ["anti_agentic.canary_id", "VARCHAR"], ["anti_agentic.honeytoken", "VARCHAR"],
-  ["anti_agentic.triggers", "VARCHAR"], ["anti_agentic.extra", "VARCHAR"],
+  ["anti_agentic.triggers", "VARCHAR"], ["anti_agentic.extra", "VARCHAR"], ["extra", "VARCHAR"],
 ];
 
 /**
@@ -350,6 +425,7 @@ export async function ingestJsonlLog(c: DuckDBConnection, f: LogRef, kind: Jsonl
     kind === "aws_waf" ? "aws.waf"
     : kind === "k8s_audit" ? "kubernetes.audit"
     : kind === "akamai_json" ? "akamai.siem"
+    : kind === "cortex_xql" ? "cortex.xdr"
     : /anti[-_]?agentic|siem-events/i.test(f.path) ? "anti_agentic.detection" : "siem.ecs";
   try {
     for await (const [no, raw] of lines(f.storedPath)) {
@@ -385,6 +461,12 @@ export async function ingestJsonlLog(c: DuckDBConnection, f: LogRef, kind: Jsonl
           const ms = Number(start) * (start.length >= 13 ? 1 : 1000);
           const e = akamaiJsonFields(o);
           row = [new Date(ms).toISOString(), "akamai.siem", raw, ...COLS.map(([k]) => e[k])];
+        }
+      } else if (kind === "cortex_xql") {
+        const ts = isCortexXqlRec(o) ? (cortexXqlTimestamp(o._time) ?? cortexXqlTimestamp(o.insert_timestamp)) : undefined;
+        if (isCortexXqlRec(o) && ts) {
+          const e = cortexXqlFields(o);
+          row = [ts, "cortex.xdr", raw, ...COLS.map(([k]) => e[k])];
         }
       }
       if (!row) row = [undefined, `${lastDs}.unparsed`, raw];
