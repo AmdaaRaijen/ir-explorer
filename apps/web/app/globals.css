@@ -493,12 +493,18 @@ details > summary:hover { color: var(--text); }
 .rep-toc a.toc-l2 { padding-left: 6px; font-weight: 500; color: var(--text); }
 .rep-toc a.toc-l3 { padding-left: 16px; }
 
+/* Custom VRL Parsers workbench */
+.parser-layout { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 18px; align-items: start; }
+.parser-side { position: sticky; top: calc(var(--topbar-h) + 12px); max-height: calc(100vh - var(--topbar-h) - 24px); overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.parser-main { min-width: 0; }
+.parser-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+
 @media (max-width: 1120px) {
   .rep-layout.has-toc { grid-template-columns: 250px minmax(0, 1fr); }
   .rep-toc { display: none; }
 }
 @media (max-width: 860px) {
-  .layout, .srclayout, .agent-mcp, .rep-layout, .rep-layout.has-toc { grid-template-columns: minmax(0, 1fr); }
+  .layout, .srclayout, .agent-mcp, .rep-layout, .rep-layout.has-toc, .parser-layout { grid-template-columns: minmax(0, 1fr); }
   .rep-side { position: static; max-height: 260px; }
   .rep-prose { padding: 16px; }
   .side { position: static; max-height: 280px; }

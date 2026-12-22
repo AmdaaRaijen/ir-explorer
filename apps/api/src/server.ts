@@ -9,6 +9,7 @@ import { registerAgent } from "./agent.js";
 import { catalogDb, closeDbs, incidentCache, incidentDb, rows } from "./db.js";
 import { registerDiscover } from "./discover.js";
 import { registerMcp } from "./mcp.js";
+import { registerParsers } from "./parsers.js";
 import { configuredRoots, inImportRoots } from "./roots.js";
 import { enqueueImport, enqueueResolve, parseArtifactName, previewArtifacts } from "./import.js";
 import { registerSource } from "./source.js";
@@ -28,6 +29,7 @@ export function buildApp() {
   registerUploads(app);
   registerMcp(app);
   registerAgent(app);
+  registerParsers(app);
   app.get("/api/health", async () => ({ ok: true }));
 
   // the acquisition script, always as a download (never rendered), with its hash so people can verify the copy they carry to the server

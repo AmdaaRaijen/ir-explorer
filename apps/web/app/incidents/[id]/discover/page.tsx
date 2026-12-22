@@ -365,12 +365,25 @@ function Discover() {
     );
   };
 
+  const cellVal = (name: string, r: EventRow): string | number | null | undefined => {
+    if (!name.startsWith("extra.")) return r[name];
+    const raw = r.extra;
+    if (typeof raw !== "string" || !raw) return null;
+    try {
+      const obj = JSON.parse(raw) as Record<string, unknown>;
+      const v = obj?.[name.slice(6)];
+      return v === null || v === undefined ? null : typeof v === "string" || typeof v === "number" ? v : JSON.stringify(v);
+    } catch {
+      return null;
+    }
+  };
+
   // right-click on a cell: filter for/out its value (when present) and field exists / does not exist. Selected text keeps the browser menu (copy).
   const cellMenu = (e: React.MouseEvent, r: EventRow) => {
     const td = (e.target as HTMLElement).closest("td");
     const field = td && td.cellIndex > 0 ? cols[td.cellIndex - 1] : undefined;
     if (!field || window.getSelection()?.toString()) return;
-    const v = r[field];
+    const v = cellVal(field, r);
     const empty = v === null || v === undefined || v === "";
     e.preventDefault();
     setMenu({ x: e.clientX, y: e.clientY, field, value: empty ? null : String(v) });
@@ -378,7 +391,7 @@ function Discover() {
 
   // every value is from a log and hostile: React text nodes only
   const cell = (name: string, r: EventRow) => {
-    const v = r[name];
+    const v = cellVal(name, r);
     if (name === "ir.code.symbol") return <td key={name}><CodeLink row={r} incident={id} /></td>;
     if (v === null || v === undefined || v === "") return <td key={name} className="muted">-</td>;
     if (name === "ir.attack.type") return <td key={name} title={String(r["ir.attack.rule"] ?? v)}><Badge kind="err">{String(v)}</Badge></td>;

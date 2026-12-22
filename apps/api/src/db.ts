@@ -23,6 +23,7 @@ const CATALOG = [
   // team-shared AI provider config (single row id='default') and saved agent analysis reports
   `CREATE TABLE IF NOT EXISTS ai_settings(id VARCHAR PRIMARY KEY, provider VARCHAR NOT NULL DEFAULT 'openai', model VARCHAR NOT NULL DEFAULT 'gpt-4o-mini', base_url VARCHAR NOT NULL DEFAULT '', api_key VARCHAR NOT NULL DEFAULT '', updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
   `CREATE TABLE IF NOT EXISTS agent_runs(id VARCHAR PRIMARY KEY, incident_id VARCHAR NOT NULL, mode VARCHAR NOT NULL, title VARCHAR NOT NULL, prompt VARCHAR NOT NULL, markdown VARCHAR NOT NULL, saved_query_ids VARCHAR NOT NULL DEFAULT '[]', steps VARCHAR NOT NULL DEFAULT '[]', created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
+  `CREATE TABLE IF NOT EXISTS custom_parsers(id VARCHAR PRIMARY KEY, name VARCHAR NOT NULL, dataset VARCHAR NOT NULL, enabled BOOLEAN NOT NULL DEFAULT true, priority INTEGER NOT NULL DEFAULT 100, framing VARCHAR NOT NULL DEFAULT 'lines', multiline_start VARCHAR NOT NULL DEFAULT '', file_pattern VARCHAR NOT NULL DEFAULT '', match_pattern VARCHAR NOT NULL DEFAULT '', skip_pattern VARCHAR NOT NULL DEFAULT '', vrl_script VARCHAR NOT NULL, default_cols VARCHAR NOT NULL DEFAULT '', sample_input VARCHAR NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
 ];
 
 const INCIDENT = [
@@ -50,7 +51,7 @@ const INCIDENT = [
     "source.geo.country_iso_code" VARCHAR, "source.geo.city_name" VARCHAR, "source.as.number" INTEGER,
     "akamai.policy_id" VARCHAR, "akamai.request_id" VARCHAR, "akamai.rule_data" VARCHAR, "akamai.rule_selectors" VARCHAR, "akamai.tls_fingerprint" VARCHAR,
     "kubernetes.resource" VARCHAR, "kubernetes.resource_name" VARCHAR,
-    "trace.id" VARCHAR, "device.id" VARCHAR)`,
+    "trace.id" VARCHAR, "device.id" VARCHAR, "extra" VARCHAR)`,
 ];
 
 // columns added after initial schema; only ALTER when missing so cold opens do not emit 39 DDL write transactions
@@ -71,7 +72,7 @@ const INCIDENT_MIGRATIONS: [string, [string, string][]][] = [
     ["source.geo.country_iso_code", "VARCHAR"], ["source.geo.city_name", "VARCHAR"], ["source.as.number", "INTEGER"],
     ["akamai.policy_id", "VARCHAR"], ["akamai.request_id", "VARCHAR"], ["akamai.rule_data", "VARCHAR"], ["akamai.rule_selectors", "VARCHAR"], ["akamai.tls_fingerprint", "VARCHAR"],
     ["kubernetes.resource", "VARCHAR"], ["kubernetes.resource_name", "VARCHAR"],
-    ["trace.id", "VARCHAR"], ["device.id", "VARCHAR"],
+    ["trace.id", "VARCHAR"], ["device.id", "VARCHAR"], ["extra", "VARCHAR"],
   ]],
 ];
 

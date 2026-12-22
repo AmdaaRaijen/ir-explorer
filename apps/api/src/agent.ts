@@ -240,6 +240,17 @@ function callLlm(cfg: StoredConfig, msgs: Msg[], tools: McpTool[], signal: Abort
   return callOpenAi(cfg, msgs, tools, signal);
 }
 
+/** Call the configured team AI provider (from `ai_settings`) without tools, for helper features like VRL parser generation. */
+export async function callConfiguredLlm(
+  msgs: { role: "system" | "user" | "assistant"; text: string }[],
+  signal: AbortSignal,
+): Promise<string> {
+  const cfg = await loadConfig();
+  if (!cfg.api_key) throw new Error("AI provider is not configured. Open Discover -> AI Agent -> Settings to add an API key.");
+  const { text } = await callLlm(cfg, msgs, [], signal);
+  return text;
+}
+
 function buildPrompts(incidentId: string, incidentName: string, mode: AgentModeKind, ip: string, question: string) {
   const system = [
     `You are a Senior Incident Response & Digital Forensics AI Agent inside IR Explorer investigating incident "${incidentName}" (id: "${incidentId}").`,

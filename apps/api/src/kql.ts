@@ -22,7 +22,7 @@ export const FIELDS: Record<string, FieldType> = {
   "source.geo.country_iso_code": "text", "source.geo.city_name": "text", "source.as.number": "int",
   "akamai.policy_id": "text", "akamai.request_id": "text", "akamai.rule_data": "text", "akamai.rule_selectors": "text", "akamai.tls_fingerprint": "text",
   "kubernetes.resource": "text", "kubernetes.resource_name": "text",
-  "trace.id": "text", "device.id": "text",
+  "trace.id": "text", "device.id": "text", "extra": "text",
 };
 
 export const ALIASES: Record<string, string> = {
@@ -195,12 +195,28 @@ export function compileKql(src: string): { where: string; params: unknown[] } {
 
   // COALESCE(.., false): NULL columns never match, so NOT field:x also returns rows where the field is missing
   const term = (n: Extract<Node, { t: "field" }>): string => {
+    const extraKey = /^extra\.([A-Za-z0-9_.-]{1,64})$/.exec(n.field.v)?.[1];
+    const v = n.value;
+    const bad = (m: string) => new KqlError(m, v.pos);
+    if (extraKey) {
+      if (n.op.k !== ":") throw bad(`${n.op.v} needs a numeric or timestamp field, ${n.field.v} is text`);
+      const jsonPath = `$."${extraKey}"`;
+      if (v.k === "word" && v.v === "*") {
+        params.push(jsonPath);
+        return `(json_extract_string("extra", ?) IS NOT NULL)`;
+      }
+      const wild = v.k === "word" && v.v.includes("*");
+      if (wild) {
+        params.push(jsonPath, likePattern(v));
+        return `COALESCE(json_extract_string("extra", ?) ${LIKE}, false)`;
+      }
+      params.push(jsonPath, v.v);
+      return `COALESCE(lower(json_extract_string("extra", ?)) = lower(?), false)`;
+    }
     const name = resolveField(n.field.v);
     if (!name) throw new KqlError(`unknown field "${n.field.v}"`, n.field.pos);
     const type = FIELDS[name];
     const col = `"${name}"`;
-    const v = n.value;
-    const bad = (m: string) => new KqlError(m, v.pos);
 
     if (n.op.k === ":") {
       if (v.k === "word" && v.v === "*") return `(${col} IS NOT NULL)`;

@@ -100,7 +100,22 @@ export default function EventDetail({ incident, id, tz, act, at }: {
 
   if (err) return <div className="detail err-text">{err}</div>;
   if (!d) return <div className="detail"><Skeleton rows={4} /></div>;
-  const main = Object.entries(d).filter(([k, v]) => v !== null && !isInternal(k) && k !== "message" && k !== "host" && k !== "file");
+  const main: [string, string | number][] = [];
+  for (const [k, v] of Object.entries(d)) {
+    if (v === null || isInternal(k) || k === "message" || k === "host" || k === "file") continue;
+    if (k === "extra" && typeof v === "string") {
+      try {
+        const obj = JSON.parse(v);
+        if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+          for (const [ek, ev] of Object.entries(obj)) {
+            if (ev !== null && ev !== undefined && ev !== "") main.push([`extra.${ek}`, String(ev)]);
+          }
+          continue;
+        }
+      } catch { /* fall back to raw extra */ }
+    }
+    main.push([k, v as string | number]);
+  }
   const internal = Object.entries(d).filter(([k, v]) => v !== null && isInternal(k));
 
   return (

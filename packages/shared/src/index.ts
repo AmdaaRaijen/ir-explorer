@@ -76,3 +76,59 @@ export interface AgentRunRecord {
   steps: AgentStep[];
   created_at: string;
 }
+
+export type ParserFraming = "lines" | "jsonl" | "csv" | "multiline";
+
+export interface CustomParser {
+  id: string;
+  name: string;
+  dataset: string;
+  enabled: boolean;
+  priority: number;
+  framing: ParserFraming;
+  multiline_start: string;
+  file_pattern: string;
+  match_pattern: string;
+  skip_pattern: string;
+  vrl_script: string;
+  default_cols: string;
+  sample_input: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ParserTestRow {
+  line_no: number;
+  ok: boolean;
+  dropped?: boolean;
+  error?: string;
+  timestamp: string | null;
+  fields: Record<string, string>;
+  extra: Record<string, string>;
+  message: string;
+}
+
+export interface ParserTestResult {
+  compileError: string | null;
+  matched: boolean | null;
+  rows: ParserTestRow[];
+  kept: number;
+  dropped: number;
+  failed: number;
+  durationMs: number;
+}
+
+export interface ParserGenerateResult {
+  name: string;
+  dataset: string;
+  framing: ParserFraming;
+  multiline_start: string;
+  file_pattern: string;
+  match_pattern: string;
+  skip_pattern: string;
+  vrl_script: string;
+  default_cols: string;
+  explanation: string;
+  attempts: number;
+  test: ParserTestResult;
+}

@@ -170,13 +170,26 @@ export function registerDiscover(app: FastifyInstance) {
     s.get(`${P}/fields`, async (req: Req): Promise<FieldsResult> => {
       const f = filter({ index: req.query.index });
       return incidentCache(req.params.id, `fields:${req.query.index ?? ""}`, async () => {
-        const [c] = await rows(await db(req), `SELECT ${COLS.map((n, i) => `count(${qc(n)}) AS c${i}`).join(", ")} FROM events WHERE ${f.where}`, f.params as any[]);
-        return {
-          fields: COLS.map((name, i) => ({
-            name, type: FIELDS[name], count: Number(c[`c${i}`]),
-            aliases: Object.entries(ALIASES).filter(([, a]) => a === name).map(([a]) => a),
-          })),
-        };
+        const inc = await db(req);
+        const [c] = await rows(inc, `SELECT ${COLS.map((n, i) => `count(${qc(n)}) AS c${i}`).join(", ")} FROM events WHERE ${f.where}`, f.params as any[]);
+        const fields: FieldsResult["fields"] = COLS.map((name, i) => ({
+          name, type: FIELDS[name], count: Number(c[`c${i}`]),
+          aliases: Object.entries(ALIASES).filter(([, a]) => a === name).map(([a]) => a),
+        }));
+        const extraIdx = COLS.indexOf("extra");
+        if (extraIdx >= 0 && Number(c[`c${extraIdx}`]) > 0) {
+          const exKeys = await rows<{ k: string; cnt: number }>(
+            inc,
+            `SELECT k, count(*) AS cnt FROM (SELECT unnest(json_keys("extra")) AS k FROM events WHERE ${f.where} AND "extra" IS NOT NULL) WHERE k IS NOT NULL GROUP BY 1 ORDER BY 1 LIMIT 200`,
+            f.params as any[],
+          );
+          for (const ek of exKeys) {
+            if (/^[A-Za-z0-9_.-]{1,64}$/.test(ek.k)) {
+              fields.push({ name: `extra.${ek.k}`, type: "text", count: Number(ek.cnt), aliases: [] });
+            }
+          }
+        }
+        return { fields };
       });
     });
 
@@ -290,15 +303,25 @@ export function registerDiscover(app: FastifyInstance) {
     });
 
     s.get(`${P}/top`, async (req: Req, reply): Promise<TopResult> => {
-      const field = resolveField(req.query.field ?? "");
-      if (!field) throw new Bad(`unknown field "${req.query.field ?? ""}"`);
+      const rawField = req.query.field ?? "";
+      const extraKey = /^extra\.([A-Za-z0-9_.-]{1,64})$/.exec(rawField)?.[1];
+      const field = extraKey ? rawField : resolveField(rawField);
+      if (!field) throw new Bad(`unknown field "${rawField}"`);
       const f = filter(req.query);
       const sig = reqSignal(reply);
       const inc = await db(req);
       const [vals, total] = await Promise.all([
-        rows(inc,
-          `SELECT CAST(${qc(field)} AS VARCHAR) AS value, count(*) AS count FROM events WHERE ${f.where} AND ${qc(field)} IS NOT NULL GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 10`,
-          f.params as any[], sig),
+        extraKey
+          ? rows(
+              inc,
+              `SELECT json_extract_string("extra", ?) AS value, count(*) AS count FROM events WHERE ${f.where} AND json_extract_string("extra", ?) IS NOT NULL GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 10`,
+              [`$."${extraKey}"`, ...f.params, `$."${extraKey}"`] as any[], sig,
+            )
+          : rows(
+              inc,
+              `SELECT CAST(${qc(field)} AS VARCHAR) AS value, count(*) AS count FROM events WHERE ${f.where} AND ${qc(field)} IS NOT NULL GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 10`,
+              f.params as any[], sig,
+            ),
         count(inc, f.where, f.params, sig),
       ]);
       return { field, total, values: vals.map((v) => ({ value: v.value, count: Number(v.count) })) };

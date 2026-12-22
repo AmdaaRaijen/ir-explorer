@@ -43,20 +43,25 @@ export default function TopBar() {
         <Link href="/">Incidents</Link>
         {id && <><span aria-hidden>/</span><span className="cur">{name ?? id}</span></>}
       </nav>
-      {id && (
-        <nav className="tabs" aria-label="Incident sections">
-          <Link href={`/incidents/${id}`} aria-current={path === `/incidents/${id}` ? "page" : undefined}>Overview</Link>
-          <Link href={`/incidents/${id}/discover`} aria-current={path?.endsWith("/discover") ? "page" : undefined}>Discover</Link>
-          {hostId ? (
-            <Link href={`/incidents/${id}/source/${hostId}`} aria-current={path?.includes("/source/") ? "page" : undefined}>Source</Link>
-          ) : (
-            <span aria-disabled="true" title="Import evidence first">Source</span>
-          )}
-          <Link href={`/incidents/${id}/reports`} aria-current={path?.includes("/reports") ? "page" : undefined}>
-            <Icon name="sparkles" size={13} style={{ marginRight: 5 }} />AI Reports
-          </Link>
-        </nav>
-      )}
+      <nav className="tabs" aria-label="Incident sections">
+        {id && (
+          <>
+            <Link href={`/incidents/${id}`} aria-current={path === `/incidents/${id}` ? "page" : undefined}>Overview</Link>
+            <Link href={`/incidents/${id}/discover`} aria-current={path?.endsWith("/discover") ? "page" : undefined}>Discover</Link>
+            {hostId ? (
+              <Link href={`/incidents/${id}/source/${hostId}`} aria-current={path?.includes("/source/") ? "page" : undefined}>Source</Link>
+            ) : (
+              <span aria-disabled="true" title="Import evidence first">Source</span>
+            )}
+            <Link href={`/incidents/${id}/reports`} aria-current={path?.includes("/reports") ? "page" : undefined}>
+              <Icon name="sparkles" size={13} style={{ marginRight: 5 }} />AI Reports
+            </Link>
+          </>
+        )}
+        <Link href="/parsers" aria-current={path === "/parsers" ? "page" : undefined}>
+          <Icon name="code" size={13} style={{ marginRight: 5 }} />Parsers
+        </Link>
+      </nav>
       <div className="spacer" />
       <ThemeToggle />
     </header>
