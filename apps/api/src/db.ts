@@ -49,7 +49,8 @@ const INCIDENT = [
     "anti_agentic.canary_id" VARCHAR, "anti_agentic.honeytoken" VARCHAR, "anti_agentic.triggers" VARCHAR, "anti_agentic.extra" VARCHAR,
     "source.geo.country_iso_code" VARCHAR, "source.geo.city_name" VARCHAR, "source.as.number" INTEGER,
     "akamai.policy_id" VARCHAR, "akamai.request_id" VARCHAR, "akamai.rule_data" VARCHAR, "akamai.rule_selectors" VARCHAR, "akamai.tls_fingerprint" VARCHAR,
-    "kubernetes.resource" VARCHAR, "kubernetes.resource_name" VARCHAR)`,
+    "kubernetes.resource" VARCHAR, "kubernetes.resource_name" VARCHAR,
+    "trace.id" VARCHAR, "device.id" VARCHAR)`,
 ];
 
 // columns added after initial schema; only ALTER when missing so cold opens do not emit 39 DDL write transactions
@@ -70,6 +71,7 @@ const INCIDENT_MIGRATIONS: [string, [string, string][]][] = [
     ["source.geo.country_iso_code", "VARCHAR"], ["source.geo.city_name", "VARCHAR"], ["source.as.number", "INTEGER"],
     ["akamai.policy_id", "VARCHAR"], ["akamai.request_id", "VARCHAR"], ["akamai.rule_data", "VARCHAR"], ["akamai.rule_selectors", "VARCHAR"], ["akamai.tls_fingerprint", "VARCHAR"],
     ["kubernetes.resource", "VARCHAR"], ["kubernetes.resource_name", "VARCHAR"],
+    ["trace.id", "VARCHAR"], ["device.id", "VARCHAR"],
   ]],
 ];
 

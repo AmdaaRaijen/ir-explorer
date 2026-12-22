@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { incidentDb, rows } from "../src/db.js";
 import { idle } from "../src/import.js";
 import { buildApp } from "../src/server.js";
-import { awsWafFields, isSiemJsonl, k8sAuditFields, siemDataset, siemFields, sniffJsonl } from "../src/siem.js";
+import { akamaiJsonFields, awsWafFields, decodeAkamaiRuleList, isSiemJsonl, k8sAuditFields, siemDataset, siemFields, sniffJsonl } from "../src/siem.js";
 import { useTmp } from "./helpers.js";
 
 const t = useTmp();
@@ -424,6 +424,96 @@ describe("Anti-Agentic Shield SIEM JSONL", () => {
     expect(oauthSearch.total).toBe(1);
     const wafSearch = (await app.inject({ url: "/api/incidents/cloudjsonl/events/search", query: { q: "event.dataset:aws.waf AND event.action:block AND rule.name:HostingProviderIPList" } })).json();
     expect(wafSearch.total).toBe(1);
+    await app.close();
+  });
+
+  it("imports raw Akamai SIEM JSONL (-ds.gz), decodes Base64 rules & URL-encoded headers, and skips __MACOSX metadata", async () => {
+    const dir = path.join(t.dir, "akamai-raw");
+    const logsDir = path.join(dir, "akamai-backup");
+    const macDir = path.join(dir, "__MACOSX/akamai-backup");
+    mkdirSync(logsDir, { recursive: true });
+    mkdirSync(macDir, { recursive: true });
+
+    const b64u = (s: string) => encodeURIComponent(Buffer.from(s, "utf8").toString("base64"));
+    const akRec = JSON.stringify({
+      type: "akamai_siem",
+      format: "json",
+      version: "1.0",
+      attackData: {
+        configId: "123456",
+        policyId: "pol_demo_01",
+        clientIP: "198.51.100.77",
+        appliedAction: "deny",
+        rules: `${b64u("IPBLOCK")};${b64u("942100")};`,
+        ruleMessages: `${b64u("IP Blocked")};${b64u("SQL Injection Attack")};`,
+        ruleTags: `${b64u("ASE/WEB_ATTACK/SQLI")};`,
+        ruleData: `${b64u("1' OR '1'='1")};`,
+        ruleSelectors: `${b64u("ARGS:id")};`,
+        ruleActions: `${b64u("deny")};`,
+      },
+      httpMessage: {
+        requestId: "req-demo-001",
+        start: "1767314690",
+        protocol: "HTTP/2.0",
+        method: "GET",
+        host: "app.example.test",
+        port: "443",
+        path: "/login",
+        query: "id=1%27%20OR%20%271%27%3D%271",
+        status: "403",
+        bytes: "312",
+        requestHeaders:
+          "Cookie%3a%20bad=%ZZ%0d%0aUser-Agent%3a%20Mozilla%2f5.0%20TestBot%0d%0aReferer%3a%20https%3a%2f%2fref.example.test%2f%0d%0a",
+      },
+      geo: { country: "ID", city: "JAKARTA", asn: "64512" },
+      identity: { tlsFingerprintV3: "fp_v3_demo" },
+    });
+
+    const dsFile = path.join(logsDir, "ak-0001-ds.gz");
+    const macFile = path.join(macDir, "._ak-0001-ds.gz");
+    writeFileSync(dsFile, gzipSync(akRec + "\n"));
+    writeFileSync(macFile, Buffer.from([0x00, 0x05, 0x16, 0x07, 0x00, 0x02, 0x00, 0x00])); // AppleDouble magic
+
+    expect(decodeAkamaiRuleList(`${b64u("IPBLOCK")};${b64u("942100")};`)).toBe("IPBLOCK | 942100");
+    expect(await sniffJsonl(dsFile)).toBe("akamai_json");
+    expect(await sniffJsonl(macFile)).toBeNull();
+    expect(akamaiJsonFields(JSON.parse(akRec))).toMatchObject({
+      "event.action": "deny",
+      "event.outcome": "failure",
+      "host.hostname": "app.example.test",
+      "source.ip": "198.51.100.77",
+      "source.geo.country_iso_code": "ID",
+      "source.geo.city_name": "JAKARTA",
+      "source.as.number": "64512",
+      "http.version": "2.0",
+      "http.response.status_code": "403",
+      "user_agent.original": "Mozilla/5.0 TestBot",
+      "http.request.referrer": "https://ref.example.test/",
+      "rule.id": "IPBLOCK | 942100",
+      "rule.name": "IP Blocked | SQL Injection Attack",
+      "rule.category": "ASE/WEB_ATTACK/SQLI",
+      "akamai.policy_id": "pol_demo_01",
+      "akamai.request_id": "req-demo-001",
+      "akamai.rule_data": "1' OR '1'='1",
+      "akamai.rule_selectors": "ARGS:id",
+      "akamai.tls_fingerprint": "fp_v3_demo",
+    });
+
+    const app = buildApp();
+    await app.inject({ method: "POST", url: "/api/incidents", payload: { name: "AkamaiRaw" } });
+    await app.inject({ method: "POST", url: "/api/incidents/akamairaw/import", payload: { path: dir, as: "EDGE01_akamai" } });
+    await idle("akamairaw");
+
+    const idx = (await app.inject({ url: "/api/incidents/akamairaw/events/indices" })).json();
+    expect(idx.indices).toEqual([{ name: "akamai.siem", count: 1 }]);
+    const hit = (
+      await app.inject({
+        url: "/api/incidents/akamairaw/events/search",
+        query: { q: 'event.dataset:akamai.siem AND source.ip:"198.51.100.77" AND akamai.policy_id:pol_demo_01' },
+      })
+    ).json();
+    expect(hit.total).toBe(1);
+    expect(hit.rows[0]["rule.id"]).toBe("IPBLOCK | 942100");
     await app.close();
   });
 });

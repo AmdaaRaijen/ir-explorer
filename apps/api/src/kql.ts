@@ -22,6 +22,7 @@ export const FIELDS: Record<string, FieldType> = {
   "source.geo.country_iso_code": "text", "source.geo.city_name": "text", "source.as.number": "int",
   "akamai.policy_id": "text", "akamai.request_id": "text", "akamai.rule_data": "text", "akamai.rule_selectors": "text", "akamai.tls_fingerprint": "text",
   "kubernetes.resource": "text", "kubernetes.resource_name": "text",
+  "trace.id": "text", "device.id": "text",
 };
 
 export const ALIASES: Record<string, string> = {

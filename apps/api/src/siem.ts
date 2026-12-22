@@ -3,7 +3,8 @@ import { decodeLoggedUrl, urlBase64Parts } from "@ir/shared";
 import { lines, type LogRef } from "./access.js";
 
 const JSONL_FILE = /\.(?:jsonl|ndjson)(?:[-.]\d{1,8})?(?:\.gz)?$/i;
-const JSONL_OR_LOG = /\.(?:jsonl|ndjson|log)(?:[-.]\d{1,8})?(?:\.gz)?$/i;
+const JSONL_OR_LOG = /(?:\.(?:jsonl|ndjson|log)(?:[-.]\d{1,8})?|-ds)(?:\.gz)?$/i;
+const MACOS_META = /(?:^|[\\/])__MACOSX(?:[\\/]|$)|(?:^|[\\/])\._/;
 const ISO_TS = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/i;
 
 const isRec = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -40,11 +41,14 @@ const isAwsWafRec = (o: unknown): o is Record<string, any> =>
 const isK8sAuditRec = (o: unknown): o is Record<string, any> =>
   isRec(o) && o.kind === "Event" && typeof o.apiVersion === "string" && o.apiVersion.startsWith("audit.k8s.io/");
 
-export type JsonlKind = "siem" | "aws_waf" | "k8s_audit";
+const isAkamaiJsonRec = (o: unknown): o is Record<string, any> =>
+  isRec(o) && o.type === "akamai_siem" && isRec(o.attackData) && isRec(o.httpMessage);
 
-/** sniff the first non-empty line of a `.jsonl`/`.ndjson`/`.log` (or `.gz`) file to classify structured JSONL logs */
+export type JsonlKind = "siem" | "aws_waf" | "k8s_audit" | "akamai_json";
+
+/** sniff the first non-empty line of a `.jsonl`/`.ndjson`/`.log`/`-ds.gz` file to classify structured JSONL logs */
 export async function sniffJsonl(file: string): Promise<JsonlKind | null> {
-  if (!JSONL_OR_LOG.test(file)) return null;
+  if (MACOS_META.test(file) || !JSONL_OR_LOG.test(file)) return null;
   try {
     for await (const [, l] of lines(file)) {
       const s = l.trim();
@@ -54,6 +58,7 @@ export async function sniffJsonl(file: string): Promise<JsonlKind | null> {
       if (isEcsSiem(o)) return "siem";
       if (isAwsWafRec(o)) return "aws_waf";
       if (isK8sAuditRec(o)) return "k8s_audit";
+      if (isAkamaiJsonRec(o)) return "akamai_json";
       return null;
     }
   } catch {
@@ -231,12 +236,93 @@ export function k8sAuditFields(o: Record<string, any>, filePath = ""): Record<st
   };
 }
 
+/** decode Akamai SIEM JSON's `;`-separated URL-encoded Base64 rule fields (e.g. `SVBCTE9DSw%3d%3d` -> `IPBLOCK`) */
+export function decodeAkamaiRuleList(v: unknown): string | undefined {
+  const s = str(v);
+  if (!s) return undefined;
+  const parts = s.split(";").map((part) => {
+    const t = part.trim();
+    if (!t) return "";
+    let u = t;
+    try { u = decodeURIComponent(t); } catch { /* keep raw */ }
+    if (/^[A-Za-z0-9+/]+={0,2}$/.test(u) && u.length % 4 === 0) {
+      const dec = Buffer.from(u, "base64").toString("utf8");
+      if (dec && !/[\x00-\x08\x0e-\x1f\uFFFD]/.test(dec)) return dec;
+    }
+    return u;
+  }).filter(Boolean);
+  return parts.length ? parts.join(" | ") : undefined;
+}
+
+const akamaiJsonHeader = (raw: unknown, name: string): string | undefined => {
+  const s = str(raw);
+  if (!s) return undefined;
+  const want = `${name.toLowerCase()}:`;
+  for (const rawLn of s.split(/\r?\n|%0d%0a|%0a/i)) {
+    let ln = rawLn;
+    try { ln = decodeURIComponent(rawLn); } catch { /* keep raw */ }
+    if (ln.toLowerCase().startsWith(want)) {
+      const v = ln.slice(want.length).trim();
+      return v || undefined;
+    }
+  }
+  return undefined;
+};
+
+/** extract flat ECS + akamai.* fields from one raw Akamai SIEM JSON record (`ak-*-ds.gz`) */
+export function akamaiJsonFields(o: Record<string, any>): Record<string, string | undefined> {
+  const ad = isRec(o.attackData) ? o.attackData : undefined;
+  const hm = isRec(o.httpMessage) ? o.httpMessage : undefined;
+  const geo = isRec(o.geo) ? o.geo : undefined;
+  const id = isRec(o.identity) ? o.identity : undefined;
+  const path = str(hm?.path);
+  const rawQuery = str(hm?.query);
+  const query = rawQuery?.startsWith("?") ? rawQuery.slice(1) || undefined : rawQuery;
+  const urlOrig = path ? (query ? `${path}?${query}` : path) : undefined;
+  const action = str(ad?.appliedAction);
+  const actLow = action?.toLowerCase();
+
+  return {
+    "event.kind": "alert",
+    "event.module": str(o.type) ?? "akamai_siem",
+    "event.action": action,
+    "event.outcome": actLow === "deny" || actLow === "abort" || actLow === "block" ? "failure" : actLow ? "success" : undefined,
+    "service.name": "akamai",
+    "host.hostname": str(hm?.host),
+    "source.ip": str(ad?.clientIP),
+    "source.geo.country_iso_code": str(geo?.country),
+    "source.geo.city_name": str(geo?.city),
+    "source.as.number": pos(geo?.asn),
+    "destination.port": pos(hm?.port),
+    "http.request.method": str(hm?.method),
+    "http.version": str(hm?.protocol)?.replace(/^HTTP\//i, ""),
+    "http.response.status_code": pos(hm?.status),
+    "http.response.body.bytes": num(hm?.bytes),
+    "http.request.referrer": akamaiJsonHeader(hm?.requestHeaders, "referer") ?? akamaiJsonHeader(hm?.requestHeaders, "referrer"),
+    "user_agent.original": akamaiJsonHeader(hm?.requestHeaders, "user-agent"),
+    "url.original": urlOrig,
+    "url.path": path,
+    "url.query": query,
+    "url.decoded": urlOrig ? decodeLoggedUrl(urlOrig) : undefined,
+    "ir.url.base64": urlOrig ? (urlBase64Parts(urlOrig) ?? undefined) : undefined,
+    "rule.id": decodeAkamaiRuleList(ad?.rules),
+    "rule.name": decodeAkamaiRuleList(ad?.ruleMessages),
+    "rule.category": decodeAkamaiRuleList(ad?.ruleTags),
+    "akamai.policy_id": str(ad?.policyId),
+    "akamai.request_id": str(hm?.requestId),
+    "akamai.rule_data": decodeAkamaiRuleList(ad?.ruleData),
+    "akamai.rule_selectors": decodeAkamaiRuleList(ad?.ruleSelectors),
+    "akamai.tls_fingerprint": str(id?.tlsFingerprintV3) ?? str(id?.tlsFingerprintV2),
+  };
+}
+
 const COLS: [string, string][] = [
   ["log.level", "VARCHAR"], ["event.kind", "VARCHAR"], ["event.module", "VARCHAR"], ["event.action", "VARCHAR"],
   ["event.outcome", "VARCHAR"], ["event.severity", "INTEGER"], ["event.risk_score", "INTEGER"],
   ["rule.id", "VARCHAR"], ["rule.name", "VARCHAR"], ["rule.category", "VARCHAR"],
   ["threat.tactic.name", "VARCHAR"], ["threat.technique.id", "VARCHAR"], ["threat.technique.name", "VARCHAR"],
   ["source.ip", "VARCHAR"], ["source.port", "INTEGER"], ["source.geo.country_iso_code", "VARCHAR"],
+  ["source.geo.city_name", "VARCHAR"], ["source.as.number", "INTEGER"],
   ["destination.ip", "VARCHAR"], ["destination.port", "INTEGER"],
   ["http.request.method", "VARCHAR"], ["http.request.referrer", "VARCHAR"], ["http.version", "VARCHAR"],
   ["http.response.status_code", "INTEGER"], ["http.response.body.bytes", "BIGINT"],
@@ -244,6 +330,8 @@ const COLS: [string, string][] = [
   ["user_agent.original", "VARCHAR"], ["user.name", "VARCHAR"], ["host.hostname", "VARCHAR"], ["service.name", "VARCHAR"],
   ["cloud.project.id", "VARCHAR"], ["cloud.instance.id", "VARCHAR"], ["error.message", "VARCHAR"],
   ["kubernetes.namespace", "VARCHAR"], ["kubernetes.pod.name", "VARCHAR"], ["kubernetes.resource", "VARCHAR"], ["kubernetes.resource_name", "VARCHAR"],
+  ["akamai.policy_id", "VARCHAR"], ["akamai.request_id", "VARCHAR"], ["akamai.rule_data", "VARCHAR"],
+  ["akamai.rule_selectors", "VARCHAR"], ["akamai.tls_fingerprint", "VARCHAR"],
   ["anti_agentic.actor_class", "VARCHAR"], ["anti_agentic.agentic_confidence", "INTEGER"], ["anti_agentic.offensive_score", "INTEGER"],
   ["anti_agentic.score_delta", "INTEGER"], ["anti_agentic.session_state", "VARCHAR"], ["anti_agentic.deception_profile", "VARCHAR"],
   ["anti_agentic.mode", "VARCHAR"], ["anti_agentic.canary_id", "VARCHAR"], ["anti_agentic.honeytoken", "VARCHAR"],
@@ -251,8 +339,8 @@ const COLS: [string, string][] = [
 ];
 
 /**
- * Ingest a structured JSONL log (`siem` ECS / anti-agentic-shield, `aws_waf` AWS WAF v2, or `k8s_audit` Kubernetes/OpenShift audit.k8s.io/v1).
- * Keeps exact 1-based line_no; malformed lines or missing timestamps are kept as `<dataset>.unparsed` with the raw line.
+ * Ingest a structured JSONL log (`siem` ECS / anti-agentic-shield, `aws_waf` AWS WAF v2, `k8s_audit` Kubernetes/OpenShift audit.k8s.io/v1,
+ * or `akamai_json` raw Akamai SIEM JSON). Keeps exact 1-based line_no; malformed lines are kept as `<dataset>.unparsed`.
  */
 export async function ingestJsonlLog(c: DuckDBConnection, f: LogRef, kind: JsonlKind): Promise<number> {
   await c.run(`CREATE OR REPLACE TEMP TABLE stage_siem(line_no INTEGER, ts VARCHAR, ds VARCHAR, message VARCHAR, ${COLS.map((_, i) => `c${i} VARCHAR`).join(", ")})`);
@@ -261,6 +349,7 @@ export async function ingestJsonlLog(c: DuckDBConnection, f: LogRef, kind: Jsonl
   let lastDs =
     kind === "aws_waf" ? "aws.waf"
     : kind === "k8s_audit" ? "kubernetes.audit"
+    : kind === "akamai_json" ? "akamai.siem"
     : /anti[-_]?agentic|siem-events/i.test(f.path) ? "anti_agentic.detection" : "siem.ecs";
   try {
     for await (const [no, raw] of lines(f.storedPath)) {
@@ -289,6 +378,13 @@ export async function ingestJsonlLog(c: DuckDBConnection, f: LogRef, kind: Jsonl
         if (isK8sAuditRec(o) && ts) {
           const e = k8sAuditFields(o, f.path);
           row = [ts, "kubernetes.audit", raw, ...COLS.map(([k]) => e[k])];
+        }
+      } else if (kind === "akamai_json") {
+        const start = isAkamaiJsonRec(o) ? num(o.httpMessage.start) : undefined;
+        if (isAkamaiJsonRec(o) && start && /^\d{10,13}$/.test(start)) {
+          const ms = Number(start) * (start.length >= 13 ? 1 : 1000);
+          const e = akamaiJsonFields(o);
+          row = [new Date(ms).toISOString(), "akamai.siem", raw, ...COLS.map(([k]) => e[k])];
         }
       }
       if (!row) row = [undefined, `${lastDs}.unparsed`, raw];

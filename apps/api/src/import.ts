@@ -6,6 +6,7 @@ import path from "node:path";
 import { catalogDb, checkpoint, clearIncidentCache, hid, incidentDb, rows } from "./db.js";
 import { dedupeRotations, ingestAccessLog, isAccessLogPath } from "./access.js";
 import { ingestAkamaiCsv, isAkamaiCsv } from "./akamai.js";
+import { ingestDynatraceCsv, isDynatraceCsv } from "./dynatrace.js";
 import { ingestAppLog, isAppLogPath, isLaravelLogPath, laravelLogOffset } from "./applog.js";
 import { ingestAudit, isAuditPath } from "./audit.js";
 import { ingestErrorLog, isErrorLogPath } from "./errorlog.js";
@@ -14,6 +15,7 @@ import { UTMP_SIZE, ingestLogin, isLoginPath } from "./login.js";
 import { ingestMysqlLog, isMysqlLogPath } from "./mysql.js";
 import { ingestOtherLog, isOtherLogPath, isTextFile } from "./otherlog.js";
 import { ingestPackageLog, isPackageLogPath } from "./package.js";
+import { ingestPostgresLog, isPostgresLog } from "./postgres.js";
 import { ingestJsonlLog, sniffJsonl, type JsonlKind } from "./siem.js";
 import { ingestSyslog, isSyslogPath, localMonth } from "./syslog.js";
 import { parseListing, parseTimes, type ListingEntry } from "./listing.js";
@@ -246,40 +248,55 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
       SELECT id, host_id, acquisition_id, path, stored_path, type, CAST(size AS BIGINT), mode, owner, "group", link_target, CAST(mtime AS TIMESTAMPTZ), sha256,
              CAST(atime AS TIMESTAMPTZ), CAST(ctime AS TIMESTAMPTZ) FROM stage_files`);
 
-    // cloud, WAF, K8s audit, and SIEM exports are found by their header/first line, wherever they are in the acquisition
+    // cloud, WAF, K8s audit, Aurora/RDS PostgreSQL, and SIEM exports are found by their header/first line, wherever they are in the acquisition
     const gcp = new Set<string>();
     const akamai = new Set<string>();
+    const dynatrace = new Set<string>();
+    const postgres = new Set<string>();
     const jsonl = new Map<string, JsonlKind>();
+    const macMeta = /(?:^|\/)__MACOSX(?:\/|$)|(?:^|\/)\._/;
     const knownPathLog = (p: string) =>
       isAccessLogPath(p) || isErrorLogPath(p) || isAuditPath(p) || isLoginPath(p) || isMysqlLogPath(p) || isSyslogPath(p) || isPackageLogPath(p) || isAppLogPath(p);
-    for (const f of files) {
-      if (f.type !== "f" || !f.stored_path) continue;
-      if (await isGcpCsv(f.stored_path)) gcp.add(f.path);
-      else if (await isAkamaiCsv(f.stored_path)) akamai.add(f.path);
-      else if (!knownPathLog(f.path)) {
-        const k = await sniffJsonl(f.stored_path);
-        if (k) jsonl.set(f.path, k);
+    // sniff 16 files at a time so archives with thousands of small .gz logs (e.g. AWS WAF, Akamai) do not stall
+    const candidates = files.filter((f) => f.type === "f" && f.stored_path && !macMeta.test(f.path));
+    let ci = 0;
+    await Promise.all(Array.from({ length: 16 }, async () => {
+      while (ci < candidates.length) {
+        const f = candidates[ci++];
+        if (await isGcpCsv(f.stored_path!)) gcp.add(f.path);
+        else if (await isAkamaiCsv(f.stored_path!)) akamai.add(f.path);
+        else if (await isDynatraceCsv(f.stored_path!)) dynatrace.add(f.path);
+        else if (!knownPathLog(f.path)) {
+          const k = await sniffJsonl(f.stored_path!);
+          if (k) jsonl.set(f.path, k);
+          else if (await isPostgresLog(f.stored_path!)) postgres.add(f.path);
+        }
       }
-    }
+    }));
     // every file under /var/log is a log: the specific parsers first, the generic one for the rest (see ingest below)
-    const isLog = (p: string) => gcp.has(p) || akamai.has(p) || jsonl.has(p) || isAccessLogPath(p) || isErrorLogPath(p) || isOtherLogPath(p) || isAppLogPath(p);
+    const isLog = (p: string) => !macMeta.test(p) && (gcp.has(p) || akamai.has(p) || dynatrace.has(p) || postgres.has(p) || jsonl.has(p) || isAccessLogPath(p) || isErrorLogPath(p) || isOtherLogPath(p) || isAppLogPath(p));
     const logFiles = new Map(files.filter((f) => f.type === "f" && f.stored_path && isLog(f.path)).map((f) => [f.path, f]));
     const { keep, skipped } = dedupeRotations([...logFiles.keys()]);
     for (const p of skipped) log(`skip ${a.host}:${p} (plain rotation of the same log exists)`);
     // access logs first: their UTC offset is what the logs without one (error, syslog) are read with
     keep.sort((x, y) => Number(!isAccessLogPath(x)) - Number(!isAccessLogPath(y)));
+    // pre-load already-ingested content hashes for this host once (avoids thousands of per-file SQL queries on WAF archives)
+    const seenSha = new Map<string, string>(
+      ((await c.runAndReadAll(
+        `SELECT f.sha256, min(f.path) AS path FROM files f WHERE f.host_id = $1 AND f.sha256 IS NOT NULL AND EXISTS (SELECT 1 FROM events e WHERE e.file_id = f.id) GROUP BY 1`,
+        [hostId],
+      )).getRowObjectsJson() as { sha256: string; path: string }[]).map((r) => [r.sha256, r.path]),
+    );
     let offset: string | undefined;
     for (const p of keep) {
       const f = logFiles.get(p)!;
       // same bytes already ingested for this host (another acquisition, e.g. /etc/httpd/logs vs /var/log/httpd)
-      const dup = (await c.runAndReadAll(
-        `SELECT f.path FROM files f WHERE f.host_id = $1 AND f.sha256 = $2 AND f.id <> $3 AND EXISTS (SELECT 1 FROM events e WHERE e.file_id = f.id) LIMIT 1`,
-        [hostId, f.sha256, fileId(p)],
-      )).getRowObjectsJson()[0]?.path;
+      const dup = f.sha256 ? seenSha.get(f.sha256) : undefined;
       if (dup) {
         log(`skip ${a.host}:${p} (same content as ${dup})`);
         continue;
       }
+      if (f.sha256) seenSha.set(f.sha256, p);
       const grown = await alreadyIngested(c, hostId, acqId, p, f.stored_path!, f.sha256);
       if (grown === "all") {
         log(`skip ${a.host}:${p} (every line is in a later, longer copy of the same log)`);
@@ -299,9 +316,18 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
         log(`${a.host}:${p} ${await ingestAkamaiCsv(c, ref)} records`);
         continue;
       }
+      if (dynatrace.has(p)) {
+        log(`${a.host}:${p} ${await ingestDynatraceCsv(c, ref)} records`);
+        continue;
+      }
       const jk = jsonl.get(p);
       if (jk) {
         log(`${a.host}:${p} ${await ingestJsonlLog(c, ref, jk)} lines`);
+        continue;
+      }
+      if (postgres.has(p)) {
+        const r = await ingestPostgresLog(c, ref);
+        log(`${a.host}:${p} ${r.kept} events${r.skipped ? ` (${r.lines} lines, ${r.skipped} bare duration skipped)` : ""}`);
         continue;
       }
       if (isLoginPath(p)) {

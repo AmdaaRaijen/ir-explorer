@@ -37,6 +37,7 @@ function FormatCheck({ preview, path, root, nameHint, open, importAs }: {
   const [kind, setKind] = useState(
     suspect.length === 1 ? suspect[0].name
     : preview.looseFiles.some((f) => /akamai/i.test(f)) ? "akamai_siem"
+    : preview.looseFiles.some((f) => /aurora|postgres/i.test(f)) ? "postgresql"
     : preview.looseFiles.some((f) => /\.(?:jsonl|ndjson)(?:\.gz)?$/i.test(f)) ? "siem"
     : "evidence",
   );

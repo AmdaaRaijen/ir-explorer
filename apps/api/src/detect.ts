@@ -184,15 +184,15 @@ export async function detectIncident(incidentId: string, log: (s: string) => voi
          )`,
     );
 
-    // 4. Behavioral: MySQL auth brute force
+    // 4. Behavioral: MySQL / PostgreSQL auth brute force
     await c.run(
-      `UPDATE events SET "ir.attack.type" = 'bruteforce', "ir.attack.rule" = 'mysql_bruteforce'
+      `UPDATE events SET "ir.attack.type" = 'bruteforce', "ir.attack.rule" = CASE WHEN "event.dataset" = 'postgresql.log' THEN 'postgres_bruteforce' ELSE 'mysql_bruteforce' END
        WHERE "ir.attack.type" IS NULL
-         AND "event.dataset" = 'mysql.error' AND "event.outcome" = 'failure'
+         AND "event.dataset" IN ('mysql.error', 'postgresql.log') AND "event.outcome" = 'failure'
          AND "source.ip" IN (
            SELECT "source.ip" FROM events
            WHERE "source.ip" IS NOT NULL AND "source.ip" <> ''
-             AND "event.dataset" = 'mysql.error' AND "event.outcome" = 'failure'
+             AND "event.dataset" IN ('mysql.error', 'postgresql.log') AND "event.outcome" = 'failure'
            GROUP BY 1 HAVING count(*) >= ${AUTH_BRUTE_FAILS}
          )`,
     );
