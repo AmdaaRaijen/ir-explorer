@@ -28,6 +28,8 @@ const DEFAULT_COLS: [RegExp, string[]][] = [
   [/^oracle\.sql_export$/, ["event.action", "user.name", "rule.id", "message"]],
   [/\.error$/, ["log.level", "source.ip", "ir.code.symbol", "message"]],
   [/^(?:laravel|codeigniter)\.log$/, ["log.level", "ir.code.symbol", "message"]],
+  [/^java\.logback$/, ["log.level", "process.name", "event.action", "source.ip", "http.request.method", "url.path", "user.name", "event.outcome", "message"]],
+  [/^app\.log$/, ["service.name", "event.action", "event.outcome", "user.name", "message"]],
   [/^system\.package$/, ["event.action", "package.name", "package.version", "package.architecture"]],
   [/^system\./, SYSTEM],
   [/^other\./, ["event.dataset", "log.level", "process.name", "message"]],

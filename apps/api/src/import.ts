@@ -17,6 +17,7 @@ import { ingestOtherLog, isOtherLogPath, isTextFile } from "./otherlog.js";
 import { ingestPackageLog, isPackageLogPath } from "./package.js";
 import { ingestPostgresLog, isPostgresLog } from "./postgres.js";
 import { ingestOracleAlert, ingestOracleAudit, ingestOracleListener, ingestOracleSqlExport, sniffOracle, type OracleKind } from "./oracle.js";
+import { ingestBracketAppLog, ingestJavaLogback, sniffJavaLog, type JavaLogKind } from "./javalog.js";
 import { ingestCustomVrl, loadEnabledParsers, matchCustomParser } from "./vrl.js";
 import type { CustomParser } from "@ir/shared";
 import { ingestJsonlLog, sniffJsonl, type JsonlKind } from "./siem.js";
@@ -270,6 +271,7 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
     const auditSniff = new Set<string>();
     const laravelSniff = new Set<string>();
     const oracle = new Map<string, OracleKind>();
+    const javaLog = new Map<string, JavaLogKind>();
     const jsonl = new Map<string, JsonlKind>();
     const custom = new Map<string, CustomParser>();
     const enabledCustom = await loadEnabledParsers();
@@ -294,16 +296,20 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
             const ok = await sniffOracle(f.stored_path!);
             if (ok) oracle.set(f.path, ok);
             else if (await isLaravelLog(f.stored_path!)) laravelSniff.add(f.path);
-            else if (enabledCustom.length) {
-              const cp = await matchCustomParser(f.path, f.stored_path!, enabledCustom);
-              if (cp) custom.set(f.path, cp);
+            else {
+              const jvk = await sniffJavaLog(f.stored_path!);
+              if (jvk) javaLog.set(f.path, jvk);
+              else if (enabledCustom.length) {
+                const cp = await matchCustomParser(f.path, f.stored_path!, enabledCustom);
+                if (cp) custom.set(f.path, cp);
+              }
             }
           }
         }
       }
     }));
     // every file under /var/log is a log: the specific parsers first, then custom VRL parsers, then generic other.*
-    const isLog = (p: string) => !macMeta.test(p) && (gcp.has(p) || akamai.has(p) || dynatrace.has(p) || postgres.has(p) || auditSniff.has(p) || laravelSniff.has(p) || oracle.has(p) || jsonl.has(p) || custom.has(p) || isAccessLogPath(p) || isErrorLogPath(p) || isOtherLogPath(p) || isAppLogPath(p));
+    const isLog = (p: string) => !macMeta.test(p) && (gcp.has(p) || akamai.has(p) || dynatrace.has(p) || postgres.has(p) || auditSniff.has(p) || laravelSniff.has(p) || oracle.has(p) || javaLog.has(p) || jsonl.has(p) || custom.has(p) || isAccessLogPath(p) || isErrorLogPath(p) || isOtherLogPath(p) || isAppLogPath(p));
     const logFiles = new Map(files.filter((f) => f.type === "f" && f.stored_path && isLog(f.path)).map((f) => [f.path, f]));
     const { keep, skipped } = dedupeRotations([...logFiles.keys()]);
     for (const p of skipped) log(`skip ${a.host}:${p} (plain rotation of the same log exists)`);
@@ -390,6 +396,15 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
       }
       if (okind === "alert") {
         log(`${a.host}:${p} ${await ingestOracleAlert(c, ref, offset)} blocks`);
+        continue;
+      }
+      const jvk = javaLog.get(p);
+      if (jvk === "logback") {
+        log(`${a.host}:${p} ${await ingestJavaLogback(c, ref, offset)} events`);
+        continue;
+      }
+      if (jvk === "bracket_app") {
+        log(`${a.host}:${p} ${await ingestBracketAppLog(c, ref, offset)} lines`);
         continue;
       }
       if (isAppLogPath(p) || laravelSniff.has(p)) {
