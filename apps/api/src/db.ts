@@ -38,7 +38,7 @@ const INCIDENT = [
     "user_agent.original" VARCHAR, "user.name" VARCHAR,
     "ir.vhost_id" VARCHAR, "ir.code.file_id" VARCHAR, "ir.code.line" INTEGER, "ir.code.symbol" VARCHAR, "ir.code.method" VARCHAR,
     "log.level" VARCHAR, "process.pid" INTEGER, "log.origin.file.name" VARCHAR, "log.origin.file.line" INTEGER,
-    "host.hostname" VARCHAR, "process.name" VARCHAR, "event.action" VARCHAR, "event.outcome" VARCHAR,
+    "host.hostname" VARCHAR, "process.name" VARCHAR, "process.command_line" VARCHAR, "event.action" VARCHAR, "event.outcome" VARCHAR,
     "package.name" VARCHAR, "package.version" VARCHAR, "package.architecture" VARCHAR,
     "source.port" INTEGER, "destination.ip" VARCHAR, "destination.port" INTEGER, "network.transport" VARCHAR, "network.direction" VARCHAR, "network.bytes" BIGINT, "network.packets" BIGINT, "rule.name" VARCHAR, "cloud.project.id" VARCHAR, "cloud.instance.id" VARCHAR, "cloud.instance.name" VARCHAR, "service.name" VARCHAR, "error.message" VARCHAR, "gcp.audit.resource_name" VARCHAR, "gcp.bigquery.query" VARCHAR, "gcp.bigquery.referenced_tables" VARCHAR, "gcp.bigquery.destination_table" VARCHAR, "gcp.bigquery.output_rows" BIGINT, "gcp.bigquery.processed_bytes" BIGINT,
     "kubernetes.namespace" VARCHAR, "kubernetes.pod.name" VARCHAR, "kubernetes.container.name" VARCHAR, "ir.url.base64" VARCHAR,
@@ -59,7 +59,7 @@ const INCIDENT_MIGRATIONS: [string, [string, string][]][] = [
   ["files", [["atime", "TIMESTAMPTZ"], ["ctime", "TIMESTAMPTZ"]]],
   ["events", [
     ["log.level", "VARCHAR"], ["process.pid", "INTEGER"], ["log.origin.file.name", "VARCHAR"], ["log.origin.file.line", "INTEGER"],
-    ["host.hostname", "VARCHAR"], ["process.name", "VARCHAR"], ["event.action", "VARCHAR"], ["event.outcome", "VARCHAR"],
+    ["host.hostname", "VARCHAR"], ["process.name", "VARCHAR"], ["process.command_line", "VARCHAR"], ["event.action", "VARCHAR"], ["event.outcome", "VARCHAR"],
     ["package.name", "VARCHAR"], ["package.version", "VARCHAR"], ["package.architecture", "VARCHAR"],
     ["source.port", "INTEGER"], ["destination.ip", "VARCHAR"], ["destination.port", "INTEGER"], ["network.transport", "VARCHAR"], ["network.direction", "VARCHAR"], ["network.bytes", "BIGINT"], ["network.packets", "BIGINT"], ["rule.name", "VARCHAR"], ["cloud.project.id", "VARCHAR"], ["cloud.instance.id", "VARCHAR"], ["cloud.instance.name", "VARCHAR"], ["service.name", "VARCHAR"], ["error.message", "VARCHAR"], ["gcp.audit.resource_name", "VARCHAR"], ["gcp.bigquery.query", "VARCHAR"], ["gcp.bigquery.referenced_tables", "VARCHAR"], ["gcp.bigquery.destination_table", "VARCHAR"], ["gcp.bigquery.output_rows", "BIGINT"], ["gcp.bigquery.processed_bytes", "BIGINT"],
     ["kubernetes.namespace", "VARCHAR"], ["kubernetes.pod.name", "VARCHAR"], ["kubernetes.container.name", "VARCHAR"], ["ir.url.base64", "VARCHAR"],

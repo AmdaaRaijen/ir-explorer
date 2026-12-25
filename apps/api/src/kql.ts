@@ -9,7 +9,7 @@ export const FIELDS: Record<string, FieldType> = {
   "http.request.referrer": "text", "user_agent.original": "text", "user.name": "text",
   "ir.vhost_id": "text", "ir.code.file_id": "text", "ir.code.line": "int", "ir.code.symbol": "text", "ir.code.method": "text",
   "log.level": "text", "process.pid": "int", "log.origin.file.name": "text", "log.origin.file.line": "int",
-  "host.hostname": "text", "process.name": "text", "event.action": "text", "event.outcome": "text",
+  "host.hostname": "text", "process.name": "text", "process.command_line": "text", "event.action": "text", "event.outcome": "text",
   "package.name": "text", "package.version": "text", "package.architecture": "text",
   "source.port": "int", "destination.ip": "text", "destination.port": "int", "network.transport": "text", "network.direction": "text", "network.bytes": "bigint", "network.packets": "bigint", "rule.name": "text", "cloud.project.id": "text", "cloud.instance.id": "text", "cloud.instance.name": "text", "service.name": "text", "error.message": "text", "gcp.audit.resource_name": "text", "gcp.bigquery.query": "text", "gcp.bigquery.referenced_tables": "text", "gcp.bigquery.destination_table": "text", "gcp.bigquery.output_rows": "bigint", "gcp.bigquery.processed_bytes": "bigint",
   "kubernetes.namespace": "text", "kubernetes.pod.name": "text", "kubernetes.container.name": "text", "ir.url.base64": "text",
@@ -30,7 +30,7 @@ export const ALIASES: Record<string, string> = {
   ua: "user_agent.original", url: "url.decoded", path: "url.path",
   code: "ir.code.symbol", "code.method": "ir.code.method",
   attack: "ir.attack.type", "attack.rule": "ir.attack.rule", attacker: "ir.attacker",
-  "anti_agentic.level": "log.level",
+  "anti_agentic.level": "log.level", cmd: "process.command_line", proctitle: "process.command_line",
 };
 
 export class KqlError extends Error {

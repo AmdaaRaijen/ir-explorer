@@ -43,7 +43,7 @@ export const WRITABLE_ECS_COLS: [string, string][] = [
   ["http.response.body.bytes", "BIGINT"], ["http.request.referrer", "VARCHAR"],
   ["url.original", "VARCHAR"], ["url.path", "VARCHAR"], ["url.query", "VARCHAR"], ["url.decoded", "VARCHAR"], ["ir.url.base64", "VARCHAR"],
   ["user_agent.original", "VARCHAR"], ["user.name", "VARCHAR"], ["host.hostname", "VARCHAR"],
-  ["log.level", "VARCHAR"], ["process.pid", "INTEGER"], ["process.name", "VARCHAR"],
+  ["log.level", "VARCHAR"], ["process.pid", "INTEGER"], ["process.name", "VARCHAR"], ["process.command_line", "VARCHAR"],
   ["service.name", "VARCHAR"], ["event.kind", "VARCHAR"], ["event.module", "VARCHAR"],
   ["event.action", "VARCHAR"], ["event.outcome", "VARCHAR"], ["event.severity", "INTEGER"], ["event.risk_score", "INTEGER"],
   ["rule.id", "VARCHAR"], ["rule.name", "VARCHAR"], ["rule.category", "VARCHAR"],

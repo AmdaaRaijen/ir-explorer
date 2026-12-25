@@ -1,5 +1,5 @@
 import type { DuckDBConnection } from "@duckdb/node-api";
-import { stageLines, type LogRef } from "./access.js";
+import { lines, stageLines, type LogRef } from "./access.js";
 
 // application logs inside an app dir (never under /var/log, which has its own parsers)
 const LARAVEL_PATH = /\/storage\/logs\/[^/]+\.log(?:\.\d+)?(?:\.gz)?$/;
@@ -11,6 +11,22 @@ export const isLaravelLogPath = (p: string) => LARAVEL_PATH.test(p);
 
 // Monolog LineFormatter: [2026-11-30 02:57:06] production.ERROR: msg {"exception":"[object] (E(code: 0): msg at /path/F.php:670)"}
 const LARAVEL = String.raw`^\[(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.\d+)?([+-]\d{2}:?\d{2}|Z)?\] [\w-]+\.(\w+): `;
+const LARAVEL_HEAD = new RegExp(LARAVEL);
+const LARAVEL_FILE = /\.(?:log|txt)(?:\.\d+)?(?:\.gz)?$/i;
+
+/** Content sniffer for exported Laravel/Lumen logs placed outside `storage/logs/`. */
+export async function isLaravelLog(file: string): Promise<boolean> {
+  if (!LARAVEL_FILE.test(file)) return false;
+  try {
+    for await (const [, l] of lines(file)) {
+      if (!l.trim()) continue;
+      return LARAVEL_HEAD.test(l);
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
 // CodeIgniter 3 log_message(): ERROR - 2026-11-30 02:55:35 --> msg
 const CI = String.raw`^(\w+) - (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) --> `;
 // pm2 --time / log_date_format default "2026-12-03T08:57:59: ", or the app's own ISO time "2026-12-03T08:57:59.659Z " (Date#toISOString)
@@ -28,9 +44,9 @@ const ORIGIN = String.raw` at (/\S+?\.php):(\d+)\)|^#\d+ (/\S+?\.php)\((\d+)\)|^
  * carry the header's time and level. Lines before the first header are `.unparsed`. The PHP file:line or Node stack frame in a line is log.origin.file.*
  * (the resolver links it). `offset` is the zone the app writes in ("+00:00" for Laravel's default UTC), unless the header has one.
  */
-export async function ingestAppLog(c: DuckDBConnection, f: LogRef, offset: string): Promise<number> {
+export async function ingestAppLog(c: DuckDBConnection, f: LogRef, offset: string, forceKind?: "laravel"): Promise<number> {
   const n = await stageLines(c, f.storedPath, f.skipLines);
-  const laravel = isLaravelLogPath(f.path);
+  const laravel = forceKind === "laravel" || isLaravelLogPath(f.path);
   const pm2 = PM2_PATH.test(f.path);
   const dataset = laravel ? "laravel.log" : pm2 ? "pm2.log" : "codeigniter.log";
   const header = laravel

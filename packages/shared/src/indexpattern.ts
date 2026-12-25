@@ -22,6 +22,10 @@ const DEFAULT_COLS: [RegExp, string[]][] = [
   [/\.access$/, WEB],
   [/^mysql\./, ["log.level", "event.action", "user.name", "source.ip", "message"]],
   [/^postgresql\./, ["log.level", "service.name", "user.name", "source.ip", "event.action", "event.outcome", "message"]],
+  [/^oracle\.listener$/, ["event.action", "event.outcome", "service.name", "source.ip", "source.port", "user.name", "process.name", "rule.id"]],
+  [/^oracle\.audit$/, ["host.hostname", "service.name", "user.name", "extra.client_user", "extra.privilege", "event.outcome", "event.action"]],
+  [/^oracle\.alert$/, ["log.level", "event.action", "rule.id", "source.ip", "message"]],
+  [/^oracle\.sql_export$/, ["event.action", "user.name", "rule.id", "message"]],
   [/\.error$/, ["log.level", "source.ip", "ir.code.symbol", "message"]],
   [/^(?:laravel|codeigniter)\.log$/, ["log.level", "ir.code.symbol", "message"]],
   [/^system\.package$/, ["event.action", "package.name", "package.version", "package.architecture"]],
@@ -40,7 +44,7 @@ const DEFAULT_COLS: [RegExp, string[]][] = [
   [/^kubernetes\.audit/, ["service.name", "event.action", "event.outcome", "http.response.status_code", "user.name", "source.ip", "kubernetes.namespace", "kubernetes.resource", "kubernetes.resource_name", "url.path"]],
   [/^anti_agentic\./, ["log.level", "rule.id", "anti_agentic.actor_class", "source.ip", "http.request.method", "url.path", "anti_agentic.session_state", "message"]],
   [/^siem\./, ["log.level", "rule.id", "rule.name", "source.ip", "event.action", "message"]],
-  [/^auditd\./, ["event.action", "process.name", "user.name", "source.ip", "event.outcome", "message"]],
+  [/^auditd\./, ["event.action", "process.name", "process.command_line", "user.name", "source.ip", "event.outcome", "message"]],
 ];
 export function defaultCols(index: string, datasets: string[]): string[] {
   const fam = [...new Set(datasets.filter((d) => matchIndex(index, d)).map((d) => d.replace(/\.unparsed$/, "")))];

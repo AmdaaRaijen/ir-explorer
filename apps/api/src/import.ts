@@ -7,8 +7,8 @@ import { catalogDb, checkpoint, clearIncidentCache, hid, incidentDb, rows } from
 import { dedupeRotations, ingestAccessLog, isAccessLogPath } from "./access.js";
 import { ingestAkamaiCsv, isAkamaiCsv } from "./akamai.js";
 import { ingestDynatraceCsv, isDynatraceCsv } from "./dynatrace.js";
-import { ingestAppLog, isAppLogPath, isLaravelLogPath, laravelLogOffset } from "./applog.js";
-import { ingestAudit, isAuditPath } from "./audit.js";
+import { ingestAppLog, isAppLogPath, isLaravelLog, isLaravelLogPath, laravelLogOffset } from "./applog.js";
+import { ingestAudit, isAuditLog, isAuditPath } from "./audit.js";
 import { ingestErrorLog, isErrorLogPath } from "./errorlog.js";
 import { ingestGcpCsv, isGcpCsv } from "./gcp.js";
 import { UTMP_SIZE, ingestLogin, isLoginPath } from "./login.js";
@@ -16,6 +16,7 @@ import { ingestMysqlLog, isMysqlLogPath } from "./mysql.js";
 import { ingestOtherLog, isOtherLogPath, isTextFile } from "./otherlog.js";
 import { ingestPackageLog, isPackageLogPath } from "./package.js";
 import { ingestPostgresLog, isPostgresLog } from "./postgres.js";
+import { ingestOracleAlert, ingestOracleAudit, ingestOracleListener, ingestOracleSqlExport, sniffOracle, type OracleKind } from "./oracle.js";
 import { ingestCustomVrl, loadEnabledParsers, matchCustomParser } from "./vrl.js";
 import type { CustomParser } from "@ir/shared";
 import { ingestJsonlLog, sniffJsonl, type JsonlKind } from "./siem.js";
@@ -211,8 +212,14 @@ async function hostOffset(c: DuckDBConnection, hostId: string): Promise<string |
   const [r] = (await c.runAndReadAll(
     String.raw`SELECT regexp_extract(message, '^\S+ \S+ \S+ \[[^\]]* ([+-]\d{4})\]', 1) AS o, count(*) AS n FROM events
      WHERE host_id = $1 AND "event.dataset" LIKE '%.access' GROUP BY 1 HAVING o <> '' ORDER BY n DESC LIMIT 1`, [hostId])).getRowObjectsJson() as { o: string }[];
-  if (!r) return null;
-  const tz = `${r.o.slice(0, 3)}:${r.o.slice(3)}`;
+  let tz = r ? `${r.o.slice(0, 3)}:${r.o.slice(3)}` : null;
+  if (!tz) {
+    const [oa] = (await c.runAndReadAll(
+      String.raw`SELECT regexp_extract(message, '(?:^|\n)[A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2} \d{4} ([+-]\d{2}:\d{2})', 1) AS o, count(*) AS n FROM events
+       WHERE host_id = $1 AND "event.dataset" = 'oracle.audit' GROUP BY 1 HAVING o <> '' ORDER BY n DESC LIMIT 1`, [hostId])).getRowObjectsJson() as { o: string }[];
+    if (oa?.o) tz = oa.o;
+  }
+  if (!tz) return null;
   await rows(cat, `UPDATE hosts SET timezone = $1 WHERE id = $2`, [tz, hostId]);
   return tz;
 }
@@ -260,6 +267,9 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
     const akamai = new Set<string>();
     const dynatrace = new Set<string>();
     const postgres = new Set<string>();
+    const auditSniff = new Set<string>();
+    const laravelSniff = new Set<string>();
+    const oracle = new Map<string, OracleKind>();
     const jsonl = new Map<string, JsonlKind>();
     const custom = new Map<string, CustomParser>();
     const enabledCustom = await loadEnabledParsers();
@@ -278,21 +288,28 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
         else if (!knownPathLog(f.path)) {
           const k = await sniffJsonl(f.stored_path!);
           if (k) jsonl.set(f.path, k);
+          else if (await isAuditLog(f.stored_path!)) auditSniff.add(f.path);
           else if (await isPostgresLog(f.stored_path!)) postgres.add(f.path);
-          else if (enabledCustom.length) {
-            const cp = await matchCustomParser(f.path, f.stored_path!, enabledCustom);
-            if (cp) custom.set(f.path, cp);
+          else {
+            const ok = await sniffOracle(f.stored_path!);
+            if (ok) oracle.set(f.path, ok);
+            else if (await isLaravelLog(f.stored_path!)) laravelSniff.add(f.path);
+            else if (enabledCustom.length) {
+              const cp = await matchCustomParser(f.path, f.stored_path!, enabledCustom);
+              if (cp) custom.set(f.path, cp);
+            }
           }
         }
       }
     }));
     // every file under /var/log is a log: the specific parsers first, then custom VRL parsers, then generic other.*
-    const isLog = (p: string) => !macMeta.test(p) && (gcp.has(p) || akamai.has(p) || dynatrace.has(p) || postgres.has(p) || jsonl.has(p) || custom.has(p) || isAccessLogPath(p) || isErrorLogPath(p) || isOtherLogPath(p) || isAppLogPath(p));
+    const isLog = (p: string) => !macMeta.test(p) && (gcp.has(p) || akamai.has(p) || dynatrace.has(p) || postgres.has(p) || auditSniff.has(p) || laravelSniff.has(p) || oracle.has(p) || jsonl.has(p) || custom.has(p) || isAccessLogPath(p) || isErrorLogPath(p) || isOtherLogPath(p) || isAppLogPath(p));
     const logFiles = new Map(files.filter((f) => f.type === "f" && f.stored_path && isLog(f.path)).map((f) => [f.path, f]));
     const { keep, skipped } = dedupeRotations([...logFiles.keys()]);
     for (const p of skipped) log(`skip ${a.host}:${p} (plain rotation of the same log exists)`);
-    // access logs first: their UTC offset is what the logs without one (error, syslog) are read with
-    keep.sort((x, y) => Number(!isAccessLogPath(x)) - Number(!isAccessLogPath(y)));
+    // access logs and Oracle .aud files first: their UTC offset is what the logs without one (error, syslog, listener, alert) are read with
+    const tzSource = (p: string) => isAccessLogPath(p) || oracle.get(p) === "audit";
+    keep.sort((x, y) => Number(!tzSource(x)) - Number(!tzSource(y)));
     // pre-load already-ingested content hashes for this host once (avoids thousands of per-file SQL queries on WAF archives)
     const seenSha = new Map<string, string>(
       ((await c.runAndReadAll(
@@ -317,8 +334,8 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
       }
       if (grown > 0) log(`${a.host}:${p} lines 1..${grown} already ingested from an earlier copy of the same log`);
       const ref = { hostId, acquisitionId: acqId, fileId: fileId(p), path: p, storedPath: f.stored_path!, skipLines: grown };
-      if (isAccessLogPath(p) || isAuditPath(p)) {
-        log(`${a.host}:${p} ${await (isAuditPath(p) ? ingestAudit(c, ref) : ingestAccessLog(c, ref))} lines`);
+      if (isAccessLogPath(p) || isAuditPath(p) || auditSniff.has(p)) {
+        log(`${a.host}:${p} ${await (isAccessLogPath(p) ? ingestAccessLog(c, ref) : ingestAudit(c, ref))} lines`);
         continue;
       }
       if (gcp.has(p)) {
@@ -343,6 +360,15 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
         log(`${a.host}:${p} ${r.kept} events${r.skipped ? ` (${r.lines} lines, ${r.skipped} bare duration skipped)` : ""}`);
         continue;
       }
+      const okind = oracle.get(p);
+      if (okind === "audit") {
+        log(`${a.host}:${p} ${await ingestOracleAudit(c, ref)} records`);
+        continue;
+      }
+      if (okind === "sql_export") {
+        log(`${a.host}:${p} ${await ingestOracleSqlExport(c, ref)} rows`);
+        continue;
+      }
       const cp = custom.get(p);
       if (cp) {
         const r = await ingestCustomVrl(c, ref, cp);
@@ -358,12 +384,20 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
         offset = known ?? "+00:00";
         log(`${a.host}: local log times read as UTC${offset}${known ? "" : " (no UTC offset known for this host)"}`);
       }
-      if (isAppLogPath(p)) {
+      if (okind === "listener") {
+        log(`${a.host}:${p} ${await ingestOracleListener(c, ref, offset)} records`);
+        continue;
+      }
+      if (okind === "alert") {
+        log(`${a.host}:${p} ${await ingestOracleAlert(c, ref, offset)} blocks`);
+        continue;
+      }
+      if (isAppLogPath(p) || laravelSniff.has(p)) {
         // Laravel writes in its config/app.php timezone (UTC by default), CodeIgniter in PHP's, i.e. the host's
         const root = isLaravelLogPath(p) ? p.slice(0, p.lastIndexOf("/storage/logs/")) : null;
         const conf = root ? files.find((x) => x.path === `${root}/config/app.php` && x.stored_path) : undefined;
         const off = (conf && laravelLogOffset(await readFile(conf.stored_path!, "utf8"))) || offset;
-        log(`${a.host}:${p} ${await ingestAppLog(c, ref, off)} lines`);
+        log(`${a.host}:${p} ${await ingestAppLog(c, ref, off, laravelSniff.has(p) ? "laravel" : undefined)} lines`);
         continue;
       }
       if (isErrorLogPath(p)) {
