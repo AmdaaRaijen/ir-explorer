@@ -18,6 +18,7 @@ import { ingestPackageLog, isPackageLogPath } from "./package.js";
 import { ingestPostgresLog, isPostgresLog } from "./postgres.js";
 import { ingestOracleAlert, ingestOracleAudit, ingestOracleListener, ingestOracleSqlExport, sniffOracle, type OracleKind } from "./oracle.js";
 import { ingestBracketAppLog, ingestJavaLogback, sniffJavaLog, type JavaLogKind } from "./javalog.js";
+import { ingestSangforCsv, ingestSophosCsv, ingestWazuhCsv, sniffSiemCsv, type SiemCsvKind } from "./siemcsv.js";
 import { ingestCustomVrl, loadEnabledParsers, matchCustomParser } from "./vrl.js";
 import type { CustomParser } from "@ir/shared";
 import { ingestJsonlLog, sniffJsonl, type JsonlKind } from "./siem.js";
@@ -267,6 +268,7 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
     const gcp = new Set<string>();
     const akamai = new Set<string>();
     const dynatrace = new Set<string>();
+    const siemCsv = new Map<string, SiemCsvKind>();
     const postgres = new Set<string>();
     const auditSniff = new Set<string>();
     const laravelSniff = new Set<string>();
@@ -287,21 +289,25 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
         if (await isGcpCsv(f.stored_path!)) gcp.add(f.path);
         else if (await isAkamaiCsv(f.stored_path!)) akamai.add(f.path);
         else if (await isDynatraceCsv(f.stored_path!)) dynatrace.add(f.path);
-        else if (!knownPathLog(f.path)) {
-          const k = await sniffJsonl(f.stored_path!);
-          if (k) jsonl.set(f.path, k);
-          else if (await isAuditLog(f.stored_path!)) auditSniff.add(f.path);
-          else if (await isPostgresLog(f.stored_path!)) postgres.add(f.path);
-          else {
-            const ok = await sniffOracle(f.stored_path!);
-            if (ok) oracle.set(f.path, ok);
-            else if (await isLaravelLog(f.stored_path!)) laravelSniff.add(f.path);
+        else {
+          const sc = await sniffSiemCsv(f.stored_path!);
+          if (sc) siemCsv.set(f.path, sc);
+          else if (!knownPathLog(f.path)) {
+            const k = await sniffJsonl(f.stored_path!);
+            if (k) jsonl.set(f.path, k);
+            else if (await isAuditLog(f.stored_path!)) auditSniff.add(f.path);
+            else if (await isPostgresLog(f.stored_path!)) postgres.add(f.path);
             else {
-              const jvk = await sniffJavaLog(f.stored_path!);
-              if (jvk) javaLog.set(f.path, jvk);
-              else if (enabledCustom.length) {
-                const cp = await matchCustomParser(f.path, f.stored_path!, enabledCustom);
-                if (cp) custom.set(f.path, cp);
+              const ok = await sniffOracle(f.stored_path!);
+              if (ok) oracle.set(f.path, ok);
+              else if (await isLaravelLog(f.stored_path!)) laravelSniff.add(f.path);
+              else {
+                const jvk = await sniffJavaLog(f.stored_path!);
+                if (jvk) javaLog.set(f.path, jvk);
+                else if (enabledCustom.length) {
+                  const cp = await matchCustomParser(f.path, f.stored_path!, enabledCustom);
+                  if (cp) custom.set(f.path, cp);
+                }
               }
             }
           }
@@ -309,7 +315,7 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
       }
     }));
     // every file under /var/log is a log: the specific parsers first, then custom VRL parsers, then generic other.*
-    const isLog = (p: string) => !macMeta.test(p) && (gcp.has(p) || akamai.has(p) || dynatrace.has(p) || postgres.has(p) || auditSniff.has(p) || laravelSniff.has(p) || oracle.has(p) || javaLog.has(p) || jsonl.has(p) || custom.has(p) || isAccessLogPath(p) || isErrorLogPath(p) || isOtherLogPath(p) || isAppLogPath(p));
+    const isLog = (p: string) => !macMeta.test(p) && (gcp.has(p) || akamai.has(p) || dynatrace.has(p) || siemCsv.has(p) || postgres.has(p) || auditSniff.has(p) || laravelSniff.has(p) || oracle.has(p) || javaLog.has(p) || jsonl.has(p) || custom.has(p) || isAccessLogPath(p) || isErrorLogPath(p) || isOtherLogPath(p) || isAppLogPath(p));
     const logFiles = new Map(files.filter((f) => f.type === "f" && f.stored_path && isLog(f.path)).map((f) => [f.path, f]));
     const { keep, skipped } = dedupeRotations([...logFiles.keys()]);
     for (const p of skipped) log(`skip ${a.host}:${p} (plain rotation of the same log exists)`);
@@ -389,6 +395,19 @@ async function importAcquisition(incidentId: string, a: Artifact, log: (s: strin
         const known = await hostOffset(c, hostId);
         offset = known ?? "+00:00";
         log(`${a.host}: local log times read as UTC${offset}${known ? "" : " (no UTC offset known for this host)"}`);
+      }
+      const sck = siemCsv.get(p);
+      if (sck === "sangfor") {
+        log(`${a.host}:${p} ${await ingestSangforCsv(c, ref, offset)} alerts`);
+        continue;
+      }
+      if (sck === "wazuh") {
+        log(`${a.host}:${p} ${await ingestWazuhCsv(c, ref, offset)} events`);
+        continue;
+      }
+      if (sck === "sophos") {
+        log(`${a.host}:${p} ${await ingestSophosCsv(c, ref, offset)} events`);
+        continue;
       }
       if (okind === "listener") {
         log(`${a.host}:${p} ${await ingestOracleListener(c, ref, offset)} records`);

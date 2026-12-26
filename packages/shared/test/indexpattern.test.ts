@@ -25,7 +25,7 @@ describe("index patterns", () => {
     expect(defaultCols("laravel.log*,codeigniter.log*", ["laravel.log", "laravel.log.unparsed", "codeigniter.log"])).toEqual(["log.level", "ir.code.symbol", "message"]);
     expect(defaultCols("*", DS)).toEqual(["event.dataset", "message"]);
     expect(defaultCols("nothing*", DS)).toEqual(["event.dataset", "message"]);
-    const MORE = [...DS, "mysql.error", "postgresql.log", "oracle.listener", "oracle.audit", "oracle.alert", "oracle.sql_export", "java.logback", "app.log", "system.login", "system.package", "other.ntp", "other.tuned", "anti_agentic.detection", "anti_agentic.detection.unparsed", "akamai.siem", "aws.waf", "kubernetes.audit", "dynatrace.log", "cortex.xdr"];
+    const MORE = [...DS, "mysql.error", "postgresql.log", "oracle.listener", "oracle.audit", "oracle.alert", "oracle.sql_export", "java.logback", "app.log", "sangfor.alert", "wazuh.alert", "sophos.edr", "system.login", "system.package", "other.ntp", "other.tuned", "anti_agentic.detection", "anti_agentic.detection.unparsed", "akamai.siem", "aws.waf", "kubernetes.audit", "dynatrace.log", "cortex.xdr"];
     expect(defaultCols("mysql.error*", MORE)[0]).toBe("log.level"); // not the apache/nginx .error columns
     expect(defaultCols("postgresql.log*", MORE)).toContain("service.name");
     expect(defaultCols("system.login", MORE)).toEqual(defaultCols("system.auth", MORE));
@@ -43,5 +43,8 @@ describe("index patterns", () => {
     expect(defaultCols("oracle.sql_export*", MORE)).toContain("rule.id");
     expect(defaultCols("java.logback*", MORE)).toContain("source.ip");
     expect(defaultCols("app.log*", MORE)).toContain("service.name");
+    expect(defaultCols("sangfor.alert*", MORE)).toContain("threat.technique.id");
+    expect(defaultCols("wazuh.alert*", MORE)).toContain("process.command_line");
+    expect(defaultCols("sophos.edr*", MORE)).toContain("threat.technique.id");
   });
 });
