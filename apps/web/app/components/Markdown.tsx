@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { Fragment, type ReactNode } from "react";
 import { CopyButton } from "./Bits";
+import MermaidBlock from "./MermaidBlock";
 
 export interface MdHeading {
   id: string;
@@ -131,10 +132,14 @@ export default function Markdown({ content, incidentId, keepAgent = false }: { c
       while (i < lines.length && !lines[i].trim().startsWith("```")) { buf.push(lines[i]); i++; }
       if (i < lines.length) i++;
       const code = buf.join("\n");
+      if (lang === "mermaid") {
+        blocks.push(<MermaidBlock key={k++} code={code} />);
+        continue;
+      }
       blocks.push(
-        <div key={k++} className={`md-code${lang === "mermaid" ? " md-mermaid" : ""}`}>
+        <div key={k++} className="md-code">
           <div className="md-code-h">
-            <span>{lang === "mermaid" ? "Attack Flow Diagram (Mermaid)" : lang || "code"}</span>
+            <span>{lang || "code"}</span>
             <CopyButton text={code} label="copy" />
           </div>
           <pre className="raw">{code}</pre>

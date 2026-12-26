@@ -23,6 +23,7 @@ export interface AttackersResult { rows: AttackerSummary[]; total: number; total
 export * from "./decode"; // extensionless: Turbopack does not map .js to .ts
 export * from "./acquisition";
 export * from "./indexpattern";
+export * from "./mermaid";
 
 export type FieldType = "text" | "int" | "bigint" | "timestamp";
 export interface EventRow { [field: string]: string | number | null }

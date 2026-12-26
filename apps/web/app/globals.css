@@ -432,6 +432,21 @@ details > summary:hover { color: var(--text); }
 .md-code-h { display: flex; align-items: center; justify-content: space-between; padding: 4px 10px; background: var(--surface-2); border-bottom: 1px solid var(--border); font: 600 11px var(--mono); color: var(--muted); }
 .md-code .raw { border: 0; border-radius: 0; }
 .md-mermaid { border-color: var(--agent-border, var(--border)); }
+.md-mermaid-body { display: flex; justify-content: center; overflow-x: auto; padding: 16px; background: var(--surface); }
+.mmd-svg { max-width: 100%; height: auto; font-family: var(--sans); }
+.mmd-node { fill: var(--surface-2); stroke: var(--border-strong); stroke-width: 1.25; }
+.mmd-node.entry { fill: var(--accent-tint); stroke: var(--accent); stroke-width: 1.5; }
+.mmd-subline { stroke: var(--border-strong); stroke-width: 1.25; }
+.mmd-edge { stroke: var(--muted); stroke-width: 1.4; }
+.mmd-edge.thick { stroke: var(--accent); stroke-width: 2.2; }
+.mmd-arrow { fill: var(--muted); }
+.mmd-text { fill: var(--text); font-size: 12px; }
+.mmd-text-head { font-weight: 600; }
+.mmd-elbl-bg { fill: var(--surface); stroke: var(--border); stroke-width: 1; }
+.mmd-elbl { fill: var(--muted); font-size: 11px; }
+.mmd-sg { fill: color-mix(in srgb, var(--surface-2) 55%, transparent); stroke: var(--border-strong); stroke-dasharray: 4 3; stroke-width: 1; }
+.mmd-sg-title { fill: var(--muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+.mmd-lifeline { stroke: var(--border-strong); stroke-dasharray: 4 4; stroke-width: 1.2; }
 
 /* Overview AI Assistant card */
 .ai-card { margin: 14px 0 8px; padding: 12px 14px; border-radius: var(--radius); border: 1px solid color-mix(in srgb, #6d28d9 32%, var(--border)); background: linear-gradient(135deg, color-mix(in srgb, #6d28d9 7%, var(--surface)) 0%, var(--surface) 65%); display: flex; flex-direction: column; gap: 10px; }
