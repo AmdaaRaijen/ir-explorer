@@ -57,7 +57,8 @@ const discoverLink = (inc: string, sq: { q?: string; index?: string; cols?: stri
     if (sq.to) p.set("to", sq.to);
   }
   if (sq.sort === "asc") p.set("sort", "asc");
-  const qs = p.toString();
+  // encode (, ), * so Discover links stay intact inside Markdown [label](href) and never trigger *italics*
+  const qs = p.toString().replace(/\(/g, "%28").replace(/\)/g, "%29").replace(/\*/g, "%2A");
   return `/incidents/${inc}/discover${qs ? `?${qs}` : ""}`;
 };
 

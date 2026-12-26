@@ -42,27 +42,57 @@ function withAgent(href: string, incidentId?: string, keepAgent = false) {
   return `${path}?${p.toString()}`;
 }
 
+const INTERNAL_HREF = /^\/incidents\/[a-z0-9-]+(?:\/[^\s]*)?$/i;
+
+function autoLabel(href: string): string {
+  const m = /^\/incidents\/[a-z0-9-]+\/(discover|events|source|reports)(?:\/([^?#]*))?/i.exec(href);
+  if (!m) return href;
+  const sec = m[1].toLowerCase();
+  if (sec === "discover") return "Open in Discover ↗";
+  if (sec === "events" && m[2]) return `Event ${m[2].slice(0, 12)} ↗`;
+  if (sec === "source" && m[2]) {
+    const seg = m[2].split("/").filter(Boolean).pop() ?? m[2];
+    try { return `${decodeURIComponent(seg)} ↗`; } catch { return `${seg} ↗`; }
+  }
+  return href;
+}
+
 /** Safe inline Markdown parser: only allows internal /incidents/... links so attacker text in logs can never inject XSS or phishing URLs. */
 function inline(text: string, incidentId?: string, keepAgent = false): ReactNode[] {
   const out: ReactNode[] = [];
-  const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[([^\]\n]+)\]\(([^)\n]+)\))/g;
+  // Match explicit [label](href), backticks, and bare /incidents/... paths BEFORE *italics* so `*` inside KQL query strings is never mangled.
+  const re = /(`[^`\n]+`|\[([^\]\n]+)\]\(((?:[^()\s\n]|\([^()\s\n]*\))+)\)|(?<![A-Za-z0-9_/])(\/incidents\/[a-z0-9-]+\/(?:discover|events|source|reports)(?:[^\s<>`"'()[\]]|\([^\s<>`"'()[\]]*\))*)|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/gi;
   let last = 0;
   let m: RegExpExecArray | null;
   let k = 0;
   while ((m = re.exec(text)) !== null) {
     if (m.index > last) out.push(text.slice(last, m.index));
     const tok = m[0];
-    if (tok.startsWith("`")) out.push(<code key={k++}>{tok.slice(1, -1)}</code>);
-    else if (tok.startsWith("**")) out.push(<strong key={k++}>{inline(tok.slice(2, -2), incidentId, keepAgent)}</strong>);
-    else if (tok.startsWith("*")) out.push(<em key={k++}>{inline(tok.slice(1, -1), incidentId, keepAgent)}</em>);
-    else {
+    if (tok.startsWith("`")) {
+      const inner = tok.slice(1, -1).trim();
+      if (INTERNAL_HREF.test(inner) && /^\/incidents\/[a-z0-9-]+\/(?:discover|events|source|reports)/i.test(inner)) {
+        out.push(<Link key={k++} href={withAgent(inner, incidentId, keepAgent)} title={inner}>{autoLabel(inner)}</Link>);
+      } else {
+        out.push(<code key={k++}>{tok.slice(1, -1)}</code>);
+      }
+    } else if (m[2] !== undefined && m[3] !== undefined) {
       const label = m[2];
       const href = m[3].trim();
-      if (/^\/incidents\/[a-z0-9-]+(?:\/[^\s]*)?$/i.test(href)) {
+      if (INTERNAL_HREF.test(href)) {
         out.push(<Link key={k++} href={withAgent(href, incidentId, keepAgent)}>{label}</Link>);
       } else {
         out.push(<span key={k++}>{label} ({href})</span>);
       }
+    } else if (m[4] !== undefined) {
+      let bare = m[4];
+      let trail = "";
+      while (bare.length > 1 && /[.,;:!?]$/.test(bare)) { trail = bare.slice(-1) + trail; bare = bare.slice(0, -1); }
+      out.push(<Link key={k++} href={withAgent(bare, incidentId, keepAgent)} title={bare}>{autoLabel(bare)}</Link>);
+      if (trail) out.push(trail);
+    } else if (tok.startsWith("**")) {
+      out.push(<strong key={k++}>{inline(tok.slice(2, -2), incidentId, keepAgent)}</strong>);
+    } else if (tok.startsWith("*")) {
+      out.push(<em key={k++}>{inline(tok.slice(1, -1), incidentId, keepAgent)}</em>);
     }
     last = m.index + tok.length;
   }
