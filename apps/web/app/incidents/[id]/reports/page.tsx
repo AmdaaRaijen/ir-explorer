@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiDown, Badge, CopyButton, Skeleton } from "../../../components/Bits";
+import HandoffBox from "../../../components/HandoffBox";
 import Icon from "../../../components/Icon";
 import Markdown, { extractHeadings } from "../../../components/Markdown";
 import { api } from "../../../lib/api";
@@ -153,7 +154,10 @@ function ReportsReader() {
               {filteredRuns.map((r) => (
                 <button key={r.id} type="button" className={`rep-item${!localDoc && activeRun?.id === r.id ? " active" : ""}`} onClick={() => selectRun(r.id)}>
                   <div className="rep-item-top">
-                    <Badge kind="info">{r.mode}</Badge>
+                    <span className="row" style={{ gap: 4 }}>
+                      <Badge kind="info">{r.mode}</Badge>
+                      {r.status === "interrupted" && <Badge kind="warn">interrupted</Badge>}
+                    </span>
                     <span className="mono">{r.created_at.slice(0, 16).replace("T", " ")}</span>
                   </div>
                   <div className="rep-item-title">{r.title}</div>
@@ -184,10 +188,17 @@ function ReportsReader() {
               <header className="rep-doc-h">
                 <div className="row" style={{ gap: 8 }}>
                   {localDoc ? <Badge kind="muted">Local Markdown</Badge> : <Badge kind="info">{MODE_LABELS[activeRun!.mode]}</Badge>}
+                  {activeRun?.status === "interrupted" && <Badge kind="warn">Interrupted</Badge>}
+                  {activeRun?.status === "completed" && activeRun.exhausted && <Badge kind="warn">Turn limit reached</Badge>}
                   <strong style={{ fontSize: 15 }}>{currentTitle}</strong>
                   {activeRun && <small className="mono">{activeRun.created_at.slice(0, 19).replace("T", " ")} UTC</small>}
                 </div>
                 <div className="row no-print" style={{ gap: 6 }}>
+                  {activeRun?.status === "interrupted" && activeRun.resumable && (
+                    <Link className="btn sm primary" href={`/incidents/${id}/discover?agent=1&run=${encodeURIComponent(activeRun.id)}`}>
+                      <Icon name="refresh" size={12} />Resume in AI Agent
+                    </Link>
+                  )}
                   <div className="seg" role="group" aria-label="Markdown view mode">
                     <button type="button" className={`btn sm${!rawView ? " active" : ""}`} onClick={() => setRawView(false)}>Reader</button>
                     <button type="button" className={`btn sm${rawView ? " active" : ""}`} onClick={() => setRawView(true)}>Raw .md</button>
@@ -203,6 +214,27 @@ function ReportsReader() {
                 </div>
               </header>
 
+              {activeRun?.status === "completed" && activeRun.exhausted && (
+                <div className="agent-limit-tip no-print">
+                  <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                    <Badge kind="warn">Turn limit reached</Badge>
+                    <strong style={{ fontSize: 13 }}>Batas step investigasi tercapai — gunakan MCP untuk analisa yang lebih mendalam</strong>
+                    <span className="spacer" />
+                    <Link className="btn sm primary" href={`/mcp-guide?incident=${encodeURIComponent(id)}`}>
+                      <Icon name="terminal" size={12} />Tutorial Penggunaan MCP
+                    </Link>
+                    {activeRun.resumable && (
+                      <Link className="btn sm" href={`/incidents/${id}/discover?agent=1&run=${encodeURIComponent(activeRun.id)}`}>
+                        <Icon name="refresh" size={12} />Continue (+8 steps)
+                      </Link>
+                    )}
+                  </div>
+                  <small style={{ display: "block", marginTop: 4 }}>
+                    Hubungkan Claude Desktop, Cursor, Windsurf, atau Claude Code ke endpoint MCP IR Explorer agar bisa melakukan investigasi lanjutan tanpa batas step dan tetap memanfaatkan laporan sebelumnya lewat <code>list_agent_runs</code> / <code>read_agent_run</code>.
+                  </small>
+                </div>
+              )}
+
               {activeSaved.length > 0 && (
                 <div className="rep-saved no-print">
                   <small><Icon name="bookmark" size={12} /> Saved searches ({activeSaved.length}):</small>
@@ -212,6 +244,16 @@ function ReportsReader() {
                     </Link>
                   ))}
                 </div>
+              )}
+
+              {activeRun && (
+                <HandoffBox
+                  incidentId={id}
+                  run={activeRun}
+                  allRuns={runs}
+                  onUpdated={(updated) => setRuns((prev) => prev.map((x) => (x.id === updated.id ? updated : x)))}
+                  onSelectRun={selectRun}
+                />
               )}
 
               {activeRun && activeRun.steps.length > 0 && (

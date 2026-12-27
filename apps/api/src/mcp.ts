@@ -73,7 +73,7 @@ export const wrapEvidence = (tool: string, data: unknown) =>
 const S = (description: string, type = "string", extra: Record<string, unknown> = {}) => ({ type, description, ...extra });
 const INC = S("incident id (from list_incidents)");
 const HOST = S("host id or hostname (from list_hosts)");
-const KQL = S('KQL subset, e.g. status >= 400 AND url:*union*, ip:"203.0.113.5", ip:(203.0.113.5 OR 198.51.100.*), event.dataset:system.auth AND event.outcome:failure');
+const KQL = S('KQL subset, e.g. status >= 400 AND url:*union*, ip:"203.0.113.5", ip:(203.0.113.5 OR 198.51.100.*), ir.attack.type:webshell, ir.attack.rule:*, event.dataset:system.auth AND event.outcome:failure');
 const INDEX = S("dataset pattern(s) like in Kibana, comma-separated, * wildcard: apache.access*, apache.error*, system.auth*, system.*, auditd.log*; default all");
 const FROM = S("ISO date-time, inclusive");
 const TO = S("ISO date-time, inclusive");
@@ -146,7 +146,12 @@ export function createMcpTools(app: FastifyInstance): McpTool[] {
       description: "Aggregate events matching a KQL query: kind=terms gives the top 10 values of a field with counts; kind=histogram gives event counts per time bucket.",
       inputSchema: {
         type: "object", required: ["incident", "kind"],
-        properties: { incident: INC, kind: S("terms or histogram", "string", { enum: ["terms", "histogram"] }), field: S("field for terms, e.g. source.ip, url.path, user.name, ir.code.symbol"), index: INDEX, query: KQL, from: FROM, to: TO, host: HOST },
+        properties: {
+          incident: INC,
+          kind: S("terms or histogram", "string", { enum: ["terms", "histogram"] }),
+          field: S("valid field for terms: source.ip, event.dataset, url.path, http.request.method, http.response.status_code, user_agent.original, user.name, ir.attack.type, ir.attack.rule, ir.attacker, ir.code.symbol, ir.code.method, rule.name, rule.id, rule.category, event.action, event.outcome, host.hostname, process.name, threat.technique.id (or extra.<key>)"),
+          index: INDEX, query: KQL, from: FROM, to: TO, host: HOST,
+        },
       },
       run: async (a) => {
         const inc = incident(a);
@@ -322,6 +327,80 @@ export function createMcpTools(app: FastifyInstance): McpTool[] {
           },
         });
         return { ...saved, link: discoverLink(inc, saved) };
+      },
+    },
+    {
+      name: "list_agent_runs",
+      readOnly: true,
+      description: "List saved AI Agent investigation runs for this incident (id, mode, title, created_at, exhausted, context_run_ids, saved_query_ids, and handoff_summary). Use read_agent_run to inspect the full Markdown report on demand.",
+      inputSchema: {
+        type: "object",
+        required: ["incident"],
+        properties: {
+          incident: INC,
+          limit: S("max runs to return, default 20, max 30", "integer"),
+        },
+      },
+      run: async (a) => {
+        const inc = incident(a);
+        const list = (await get(`/api/incidents/${inc}/agent/runs`)) as any[];
+        const limit = int(a, "limit", 20, 1, 30);
+        return list.slice(0, limit).map((r) => compact({
+          id: r.id,
+          mode: r.mode,
+          status: r.status !== "completed" ? r.status : undefined,
+          resumable: r.resumable || undefined,
+          title: r.title,
+          created_at: r.created_at,
+          exhausted: r.exhausted || undefined,
+          context_run_ids: r.context_run_ids?.length ? r.context_run_ids : undefined,
+          saved_query_ids: r.saved_query_ids?.length ? r.saved_query_ids : undefined,
+          steps_count: Array.isArray(r.steps) ? r.steps.length : 0,
+          handoff_summary: r.handoff_summary || "(no handoff summary yet — call read_agent_run to inspect report)",
+          link: `/incidents/${inc}/reports?run=${encodeURIComponent(String(r.id))}`,
+        }));
+      },
+    },
+    {
+      name: "read_agent_run",
+      readOnly: true,
+      description: "Read a saved AI Agent investigation report by run_id (handoff_summary, metadata, and line-ranged Markdown content). Use when a prior handoff summary references details you need to inspect in full.",
+      inputSchema: {
+        type: "object",
+        required: ["incident", "run_id"],
+        properties: {
+          incident: INC,
+          run_id: S("agent run id (from list_agent_runs or prior handoff block)"),
+          start_line: S("default 1", "integer"),
+          end_line: S("default start_line + 299 (max 1000 lines per call)", "integer"),
+        },
+      },
+      run: async (a) => {
+        const inc = incident(a);
+        const runId = str(a, "run_id", true)!;
+        const r = await get(`/api/incidents/${inc}/agent/runs/${encodeURIComponent(runId)}`);
+        const all = String(r.markdown ?? "").split(/\r?\n/);
+        const start = int(a, "start_line", 1, 1, Math.max(1, all.length));
+        const end = int(a, "end_line", start + 299, start, Math.min(all.length, start + 999));
+        return compact({
+          id: r.id,
+          mode: r.mode,
+          status: r.status !== "completed" ? r.status : undefined,
+          error: r.error || undefined,
+          resumable: r.resumable || undefined,
+          title: r.title,
+          prompt: r.prompt,
+          created_at: r.created_at,
+          exhausted: r.exhausted || undefined,
+          context_run_ids: r.context_run_ids?.length ? r.context_run_ids : undefined,
+          saved_query_ids: r.saved_query_ids?.length ? r.saved_query_ids : undefined,
+          handoff_summary: r.handoff_summary || undefined,
+          link: `/incidents/${inc}/reports?run=${encodeURIComponent(String(r.id))}`,
+          total_lines: all.length,
+          start_line: start,
+          end_line: end,
+          lines: all.slice(start - 1, end).map((l: string, i: number) => `${start + i}: ${l}`),
+        });
       },
     },
   ];

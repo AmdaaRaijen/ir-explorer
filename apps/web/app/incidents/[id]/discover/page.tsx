@@ -38,6 +38,7 @@ function Discover() {
   const initialAgentMode: AgentModeKind | undefined = rawAgentMode === "summary" || rawAgentMode === "ip" || rawAgentMode === "full" || rawAgentMode === "chat" ? rawAgentMode : undefined;
   const initialAgentIp = sp.get("ip") ?? undefined;
   const initialAgentView = sp.get("tab") === "mcp" ? "mcp" : undefined;
+  const initialAgentRunId = sp.get("run") ?? undefined;
 
   // all view state lives in the URL. router.replace is async: until a replace lands, `sp` is the old URL, so two quick changes
   // (All data, then Search) would each start from it and the second would drop the first. Build on the last requested URL instead.
@@ -502,9 +503,10 @@ function Discover() {
           initialMode={initialAgentMode}
           initialIp={initialAgentIp}
           initialView={initialAgentView}
+          initialRunId={initialAgentRunId}
           onSavedRefresh={loadSaved}
           onApplySaved={applySaved}
-          onClose={() => setParams({ agent: "", mode: "", ip: "", tab: "" })}
+          onClose={() => setParams({ agent: "", mode: "", ip: "", tab: "", run: "" })}
         />
       )}
       <div className="hint">

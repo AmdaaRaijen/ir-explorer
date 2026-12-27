@@ -37,7 +37,7 @@ export default function TopBar() {
       try { localStorage.setItem("ir-last-incident", id); } catch { /* ignore */ }
       return;
     }
-    if (path === "/parsers") {
+    if (path === "/parsers" || path === "/mcp-guide") {
       const q = new URLSearchParams(window.location.search).get("incident");
       let stored: string | null = null;
       try { stored = localStorage.getItem("ir-last-incident"); } catch { /* ignore */ }
@@ -47,7 +47,7 @@ export default function TopBar() {
     }
   }, [id, path]);
 
-  const activeId = id ?? (path === "/parsers" ? lastId ?? undefined : undefined);
+  const activeId = id ?? (path === "/parsers" || path === "/mcp-guide" ? lastId ?? undefined : undefined);
 
   useEffect(() => {
     setName(null);
@@ -68,6 +68,7 @@ export default function TopBar() {
   }, [activeId, id]);
 
   const parsersHref = activeId ? `/parsers?incident=${encodeURIComponent(activeId)}` : "/parsers";
+  const mcpGuideHref = activeId ? `/mcp-guide?incident=${encodeURIComponent(activeId)}` : "/mcp-guide";
 
   return (
     <header className="topbar">
@@ -93,6 +94,9 @@ export default function TopBar() {
         )}
         <Link href={parsersHref} aria-current={path === "/parsers" ? "page" : undefined}>
           <Icon name="code" size={13} style={{ marginRight: 5 }} />Parsers
+        </Link>
+        <Link href={mcpGuideHref} aria-current={path === "/mcp-guide" ? "page" : undefined}>
+          <Icon name="terminal" size={13} style={{ marginRight: 5 }} />MCP Guide
         </Link>
       </nav>
       <div className="spacer" />

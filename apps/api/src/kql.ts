@@ -45,6 +45,34 @@ export function resolveField(name: string): string | undefined {
   return Object.hasOwn(FIELDS, n) ? n : undefined;
 }
 
+/** Suggest the closest valid KQL fields when a user or LLM passes an unknown field name. */
+export function suggestFields(raw: string, limit = 5): string[] {
+  const needle = raw.trim().toLowerCase();
+  if (!needle) return [];
+  const tokens = needle.split(/[._-]+/).filter(Boolean);
+  const prefix = tokens[0] ? `${tokens[0]}.` : "";
+  const scored: { field: string; score: number }[] = [];
+  for (const field of Object.keys(FIELDS)) {
+    const fl = field.toLowerCase();
+    const ftoks = fl.split(/[._-]+/).filter(Boolean);
+    let score = 0;
+    if (needle.endsWith(fl) || fl.endsWith(needle)) score += 4;
+    if (prefix && fl.startsWith(prefix)) score += 1;
+    for (const t of tokens) {
+      if (ftoks.includes(t)) score += 3;
+      else if (t.length >= 3 && fl.includes(t)) score += 1;
+    }
+    if (score > 0) scored.push({ field, score });
+  }
+  scored.sort((a, b) => b.score - a.score || a.field.length - b.field.length || a.field.localeCompare(b.field));
+  return scored.slice(0, limit).map((x) => x.field);
+}
+
+export function unknownFieldMessage(raw: string): string {
+  const hints = suggestFields(raw);
+  return hints.length ? `unknown field "${raw}" (did you mean: ${hints.join(", ")}?)` : `unknown field "${raw}"`;
+}
+
 /** ISO date or date-time; no zone means UTC. Returns an ISO string or undefined. */
 export function parseIso(v: string): string | undefined {
   const m = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?(Z|[+-]\d{2}:?\d{2})?$/.exec(v.trim());
@@ -214,7 +242,7 @@ export function compileKql(src: string): { where: string; params: unknown[] } {
       return `COALESCE(lower(json_extract_string("extra", ?)) = lower(?), false)`;
     }
     const name = resolveField(n.field.v);
-    if (!name) throw new KqlError(`unknown field "${n.field.v}"`, n.field.pos);
+    if (!name) throw new KqlError(unknownFieldMessage(n.field.v), n.field.pos);
     const type = FIELDS[name];
     const col = `"${name}"`;
 

@@ -50,6 +50,11 @@ export interface SavedQuery {
 
 export type AiProvider = "openai" | "anthropic" | "gemini";
 export type AgentModeKind = "summary" | "ip" | "full" | "chat";
+export type AgentRunStatus = "running" | "completed" | "interrupted";
+
+export const AGENT_MAX_BRIEFING_CHARS = 16_000;
+export const AGENT_MAX_CONTEXT_RUNS = 5;
+export const AGENT_MAX_HANDOFF_CHARS = 8_000;
 
 export interface AgentConfigPublic {
   provider: AiProvider;
@@ -70,12 +75,38 @@ export interface AgentRunRecord {
   id: string;
   incident_id: string;
   mode: AgentModeKind;
+  status: AgentRunStatus;
+  error: string;
+  resumable: boolean;
+  live_status?: string;
   title: string;
   prompt: string;
   markdown: string;
+  handoff_summary: string;
+  context_run_ids: string[];
+  exhausted: boolean;
   saved_query_ids: string[];
   steps: AgentStep[];
   created_at: string;
+  updated_at?: string;
+}
+
+export interface AgentJobSummary {
+  id: string;
+  incident_id: string;
+  incident_name: string;
+  mode: AgentModeKind;
+  title: string;
+  status: AgentRunStatus;
+  status_text: string;
+  turn: number;
+  max_turns: number;
+  steps_count: number;
+  error: string;
+  exhausted: boolean;
+  resumable: boolean;
+  created_at: string;
+  updated_at: string;
 }
 
 export type ParserFraming = "lines" | "jsonl" | "csv" | "multiline";

@@ -22,7 +22,7 @@ const CATALOG = [
   `CREATE TABLE IF NOT EXISTS saved_queries(id VARCHAR PRIMARY KEY, incident_id VARCHAR, name VARCHAR NOT NULL, q VARCHAR NOT NULL DEFAULT '', index_pattern VARCHAR NOT NULL DEFAULT '', cols VARCHAR, host VARCHAR NOT NULL DEFAULT '', time_from VARCHAR NOT NULL DEFAULT '', time_to VARCHAR NOT NULL DEFAULT '', all_time BOOLEAN NOT NULL DEFAULT false, sort VARCHAR NOT NULL DEFAULT 'desc', created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
   // team-shared AI provider config (single row id='default') and saved agent analysis reports
   `CREATE TABLE IF NOT EXISTS ai_settings(id VARCHAR PRIMARY KEY, provider VARCHAR NOT NULL DEFAULT 'openai', model VARCHAR NOT NULL DEFAULT 'gpt-4o-mini', base_url VARCHAR NOT NULL DEFAULT '', api_key VARCHAR NOT NULL DEFAULT '', updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
-  `CREATE TABLE IF NOT EXISTS agent_runs(id VARCHAR PRIMARY KEY, incident_id VARCHAR NOT NULL, mode VARCHAR NOT NULL, title VARCHAR NOT NULL, prompt VARCHAR NOT NULL, markdown VARCHAR NOT NULL, saved_query_ids VARCHAR NOT NULL DEFAULT '[]', steps VARCHAR NOT NULL DEFAULT '[]', created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
+  `CREATE TABLE IF NOT EXISTS agent_runs(id VARCHAR PRIMARY KEY, incident_id VARCHAR NOT NULL, mode VARCHAR NOT NULL, status VARCHAR NOT NULL DEFAULT 'completed', error VARCHAR NOT NULL DEFAULT '', checkpoint VARCHAR NOT NULL DEFAULT '', title VARCHAR NOT NULL, prompt VARCHAR NOT NULL, markdown VARCHAR NOT NULL, handoff_summary VARCHAR NOT NULL DEFAULT '', context_run_ids VARCHAR NOT NULL DEFAULT '[]', exhausted BOOLEAN NOT NULL DEFAULT false, saved_query_ids VARCHAR NOT NULL DEFAULT '[]', steps VARCHAR NOT NULL DEFAULT '[]', created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
   `CREATE TABLE IF NOT EXISTS custom_parsers(id VARCHAR PRIMARY KEY, name VARCHAR NOT NULL, dataset VARCHAR NOT NULL, enabled BOOLEAN NOT NULL DEFAULT true, priority INTEGER NOT NULL DEFAULT 100, framing VARCHAR NOT NULL DEFAULT 'lines', multiline_start VARCHAR NOT NULL DEFAULT '', file_pattern VARCHAR NOT NULL DEFAULT '', match_pattern VARCHAR NOT NULL DEFAULT '', skip_pattern VARCHAR NOT NULL DEFAULT '', vrl_script VARCHAR NOT NULL, default_cols VARCHAR NOT NULL DEFAULT '', sample_input VARCHAR NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
 ];
 
@@ -52,6 +52,18 @@ const INCIDENT = [
     "akamai.policy_id" VARCHAR, "akamai.request_id" VARCHAR, "akamai.rule_data" VARCHAR, "akamai.rule_selectors" VARCHAR, "akamai.tls_fingerprint" VARCHAR,
     "kubernetes.resource" VARCHAR, "kubernetes.resource_name" VARCHAR,
     "trace.id" VARCHAR, "device.id" VARCHAR, "extra" VARCHAR)`,
+];
+
+const CATALOG_MIGRATIONS: [string, [string, string][]][] = [
+  ["agent_runs", [
+    ["handoff_summary", "VARCHAR DEFAULT ''"],
+    ["context_run_ids", "VARCHAR DEFAULT '[]'"],
+    ["exhausted", "BOOLEAN DEFAULT false"],
+    ["status", "VARCHAR DEFAULT 'completed'"],
+    ["error", "VARCHAR DEFAULT ''"],
+    ["checkpoint", "VARCHAR DEFAULT ''"],
+    ["updated_at", "TIMESTAMPTZ"],
+  ]],
 ];
 
 // columns added after initial schema; only ALTER when missing so cold opens do not emit 39 DDL write transactions
@@ -113,7 +125,7 @@ function openDb(file: string, ddl: string[], migrations?: [string, [string, stri
   return p;
 }
 
-export const catalogDb = () => openDb(path.join(dataDir(), "catalog.duckdb"), CATALOG);
+export const catalogDb = () => openDb(path.join(dataDir(), "catalog.duckdb"), CATALOG, CATALOG_MIGRATIONS);
 export const incidentDb = (id: string) => openDb(path.join(dataDir(), "incidents", id, "incident.duckdb"), INCIDENT, INCIDENT_MIGRATIONS);
 
 export async function checkpoint(inst: DuckDBInstance) {

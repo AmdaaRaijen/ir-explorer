@@ -40,6 +40,7 @@ describe("MCP protocol", () => {
       "list_incidents", "list_hosts", "search_events", "aggregate", "event_context",
       "resolve_request", "list_dir", "read_file", "file_timeline", "requests_to_file",
       "list_attackers", "list_vhosts", "list_saved_queries", "create_saved_query",
+      "list_agent_runs", "read_agent_run",
     ]);
     expect(tools.every((t: any) => t.inputSchema.type === "object")).toBe(true);
     expect(tools.filter((t: any) => !t.annotations.readOnlyHint).map((t: any) => t.name)).toEqual(["create_saved_query"]);
@@ -139,6 +140,22 @@ describe("MCP tools on the fixture", () => {
     expect(created.link).toContain("/incidents/mcp/discover?");
     const saved = await call("list_saved_queries", { incident: "mcp" });
     expect(saved.map((x: any) => x.id)).toContain(created.id);
+
+    // list_agent_runs & read_agent_run
+    expect(await call("list_agent_runs", { incident: "mcp" })).toEqual([]);
+    expect(await call("read_agent_run", { incident: "mcp", run_id: "missing" })).toEqual({ error: "Error: not found" });
+
+    // seed one agent_run directly via catalog DB and verify drill-down tools
+    const { catalogDb, rows } = await import("../src/db.js");
+    await rows(await catalogDb(),
+      `INSERT INTO agent_runs(id, incident_id, mode, title, prompt, markdown, handoff_summary, context_run_ids, exhausted, saved_query_ids, steps)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, '[]', false, '[]', '[]')`,
+      ["run-1", "mcp", "summary", "Attack Summary", "summary", "# Line 1\nLine 2\nLine 3", "### Scope & Status\nChecked WEB01."]);
+    const listed = await call("list_agent_runs", { incident: "mcp" });
+    expect(listed).toMatchObject([{ id: "run-1", mode: "summary", title: "Attack Summary", handoff_summary: "### Scope & Status\nChecked WEB01." }]);
+    const fullRun = await call("read_agent_run", { incident: "mcp", run_id: "run-1", start_line: 2, end_line: 3 });
+    expect(fullRun).toMatchObject({ id: "run-1", total_lines: 3, start_line: 2, end_line: 3, lines: ["2: Line 2", "3: Line 3"] });
+
     await app.close();
   });
 });

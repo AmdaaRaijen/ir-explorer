@@ -1,8 +1,19 @@
 "use client";
-import type { AgentConfigPublic, AgentModeKind, AgentRunRecord, AgentStep, AiProvider, AttackersResult, SavedQuery } from "@ir/shared";
+import {
+  AGENT_MAX_BRIEFING_CHARS,
+  AGENT_MAX_CONTEXT_RUNS,
+  type AgentConfigPublic,
+  type AgentModeKind,
+  type AgentRunRecord,
+  type AgentStep,
+  type AiProvider,
+  type AttackersResult,
+  type SavedQuery,
+} from "@ir/shared";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge, CopyButton } from "../../../components/Bits";
+import HandoffBox from "../../../components/HandoffBox";
 import Icon from "../../../components/Icon";
 import Markdown from "../../../components/Markdown";
 import { api } from "../../../lib/api";
@@ -41,12 +52,13 @@ interface Props {
   initialMode?: AgentModeKind;
   initialIp?: string;
   initialView?: "agent" | "mcp";
+  initialRunId?: string;
   onSavedRefresh: () => void;
   onApplySaved: (sq: SavedQuery) => void;
   onClose: () => void;
 }
 
-export default function AgentPanel({ incidentId, savedQueries, initialMode, initialIp, initialView, onSavedRefresh, onApplySaved, onClose }: Props) {
+export default function AgentPanel({ incidentId, savedQueries, initialMode, initialIp, initialView, initialRunId, onSavedRefresh, onApplySaved, onClose }: Props) {
   const [cfg, setCfg] = useState<AgentConfigPublic | null>(null);
   const [runs, setRuns] = useState<AgentRunRecord[]>([]);
   const [attackers, setAttackers] = useState<string[]>([]);
@@ -66,12 +78,17 @@ export default function AgentPanel({ incidentId, savedQueries, initialMode, init
   const [mode, setMode] = useState<AgentModeKind>(initialMode ?? "summary");
   const [ip, setIp] = useState(initialIp ?? "");
   const [question, setQuestion] = useState("");
+  const [resumeNote, setResumeNote] = useState("");
+  const [selectedContextIds, setSelectedContextIds] = useState<string[]>([]);
   const [running, setRunning] = useState(false);
+  const [liveRunId, setLiveRunId] = useState<string | null>(null);
+  const [stopping, setStopping] = useState(false);
   const [statusText, setStatusText] = useState("");
   const [liveSteps, setLiveSteps] = useState<AgentStep[]>([]);
   const [runErr, setRunErr] = useState<string | null>(null);
-  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [activeRunId, setActiveRunId] = useState<string | null>(initialRunId ?? null);
   const acRef = useRef<AbortController | null>(null);
+  const unmountedRef = useRef(false);
 
   // MCP helper prompt IP
   const [mcpIp, setMcpIp] = useState("");
@@ -100,7 +117,39 @@ export default function AgentPanel({ incidentId, savedQueries, initialMode, init
     }
   }, [incidentId]);
 
-  useEffect(() => { void loadInit(); return () => { acRef.current?.abort(); }; }, [loadInit]);
+  useEffect(() => {
+    unmountedRef.current = false;
+    void loadInit();
+    return () => {
+      // Unmounting only detaches the browser stream listener; server-side background job keeps running
+      unmountedRef.current = true;
+      acRef.current?.abort();
+    };
+  }, [loadInit]);
+
+  // Detect any running server-side job for this incident when user returns to Discover
+  const backgroundRun = useMemo(
+    () => (!running ? runs.find((r) => r.status === "running") ?? null : null),
+    [runs, running],
+  );
+  const isBusy = running || !!backgroundRun;
+
+  useEffect(() => {
+    if (!backgroundRun) return;
+    const watchedId = backgroundRun.id;
+    const id = setInterval(async () => {
+      const r = await api<AgentRunRecord[]>(`/api/incidents/${incidentId}/agent/runs`);
+      if (!r.ok || unmountedRef.current) return;
+      setRuns(r.data);
+      const cur = r.data.find((x) => x.id === watchedId);
+      if (cur && cur.status !== "running") {
+        setActiveRunId(cur.id);
+        if (cur.saved_query_ids.length > 0) onSavedRefresh();
+        window.dispatchEvent(new Event("ir:agent-job-update"));
+      }
+    }, 2000);
+    return () => clearInterval(id);
+  }, [backgroundRun, incidentId, onSavedRefresh]);
 
   const activeRun = useMemo(() => runs.find((r) => r.id === activeRunId) ?? null, [runs, activeRunId]);
   const savedById = useMemo(() => new Map(savedQueries.map((s) => [s.id, s])), [savedQueries]);
@@ -125,24 +174,48 @@ export default function AgentPanel({ incidentId, savedQueries, initialMode, init
     if (r.data.configured && !clearKey) setShowSettings(false);
   }
 
-  async function runAgent() {
-    if (!cfg?.configured) { setShowSettings(true); setRunErr("Enter an AI API key in Settings first, or switch to the MCP tab."); return; }
-    if (mode === "ip" && !ip.trim()) { setRunErr("Enter a target IP address."); return; }
-    if (mode === "chat" && !question.trim()) { setRunErr("Enter a question for the agent."); return; }
+  async function refreshRuns(selectLatestInterrupted = false) {
+    const r = await api<AgentRunRecord[]>(`/api/incidents/${incidentId}/agent/runs`);
+    if (r.ok) {
+      setRuns(r.data);
+      if (selectLatestInterrupted) {
+        const hit = r.data.find((x) => x.status === "interrupted" && x.resumable);
+        if (hit) setActiveRunId(hit.id);
+      }
+    }
+  }
 
+  async function stopRunningJob(targetId?: string | null) {
+    const rid = targetId ?? liveRunId ?? backgroundRun?.id;
+    if (!rid) {
+      acRef.current?.abort();
+      return;
+    }
+    setStopping(true);
+    await api(`/api/incidents/${incidentId}/agent/runs/${encodeURIComponent(rid)}/cancel`, {
+      method: "POST",
+      body: {},
+    });
+    setStopping(false);
+    window.dispatchEvent(new Event("ir:agent-job-update"));
+  }
+
+  async function executeAgentStream(payload: Record<string, unknown>, startLabel: string) {
     acRef.current?.abort();
     const ac = new AbortController();
     acRef.current = ac;
     setRunning(true);
+    setLiveRunId(null);
     setRunErr(null);
     setLiveSteps([]);
-    setStatusText("Starting investigation...");
+    setStatusText(startLabel);
 
+    let createdSaved = false;
     try {
       const res = await fetch(`/api/incidents/${incidentId}/agent/run`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ mode, ip: mode === "ip" ? ip.trim() : undefined, question: question.trim() || undefined }),
+        body: JSON.stringify(payload),
         signal: ac.signal,
       });
       if (!res.ok) {
@@ -154,20 +227,36 @@ export default function AgentPanel({ incidentId, savedQueries, initialMode, init
       if (!reader) { setRunErr("Streaming response unavailable"); return; }
       const dec = new TextDecoder();
       let buf = "";
-      let createdSaved = false;
 
       const handleLine = (line: string) => {
         if (!line.trim()) return;
         const ev = JSON.parse(line);
-        if (ev.type === "status") setStatusText(String(ev.text ?? ""));
-        else if (ev.type === "step") {
+        if (ev.type === "started" && typeof ev.run_id === "string") {
+          setLiveRunId(ev.run_id);
+          window.dispatchEvent(new Event("ir:agent-job-update"));
+        } else if (ev.type === "status") {
+          setStatusText(String(ev.text ?? ""));
+        } else if (ev.type === "resumed") {
+          if (typeof ev.run_id === "string") setLiveRunId(ev.run_id);
+          if (Array.isArray(ev.steps)) setLiveSteps(ev.steps as AgentStep[]);
+          window.dispatchEvent(new Event("ir:agent-job-update"));
+        } else if (ev.type === "step") {
           setLiveSteps((prev) => [...prev, ev.step as AgentStep]);
           if (ev.step?.tool === "create_saved_query" && ev.step?.ok) createdSaved = true;
         } else if (ev.type === "done" && ev.run) {
           const run = ev.run as AgentRunRecord;
           setRuns((prev) => [run, ...prev.filter((x) => x.id !== run.id)]);
           setActiveRunId(run.id);
+          setResumeNote("");
           if (run.saved_query_ids.length > 0) createdSaved = true;
+          window.dispatchEvent(new Event("ir:agent-job-update"));
+        } else if (ev.type === "interrupted" && ev.run) {
+          const run = ev.run as AgentRunRecord;
+          setRuns((prev) => [run, ...prev.filter((x) => x.id !== run.id)]);
+          setActiveRunId(run.id);
+          setRunErr(`${String(ev.error ?? "Connection interrupted")} — Progress tersimpan di checkpoint, klik Resume untuk melanjutkan.`);
+          if (run.saved_query_ids.length > 0) createdSaved = true;
+          window.dispatchEvent(new Event("ir:agent-job-update"));
         } else if (ev.type === "error") {
           setRunErr(String(ev.error ?? "Agent run failed"));
         }
@@ -186,24 +275,80 @@ export default function AgentPanel({ incidentId, savedQueries, initialMode, init
       if (buf.trim()) handleLine(buf);
       if (createdSaved) onSavedRefresh();
     } catch (e) {
+      if (unmountedRef.current) return;
       if ((e as Error).name !== "AbortError") {
         const detail = e instanceof Error && e.message ? ` (${e.message})` : "";
-        setRunErr(`Failed to reach API during agent run.${detail}`);
+        setRunErr(`Koneksi browser terputus.${detail} Job tetap berjalan di server (cek panel AI Jobs di pojok kanan bawah).`);
       }
+      await new Promise((res) => setTimeout(res, 250));
+      await refreshRuns(true);
+      window.dispatchEvent(new Event("ir:agent-job-update"));
+      if (createdSaved) onSavedRefresh();
     } finally {
-      setRunning(false);
-      setStatusText("");
+      if (!unmountedRef.current) {
+        setRunning(false);
+        setLiveRunId(null);
+        setStatusText("");
+      }
     }
+  }
+
+  async function runAgent() {
+    if (!cfg?.configured) { setShowSettings(true); setRunErr("Enter an AI API key in Settings first, or switch to the MCP tab."); return; }
+    if (mode === "ip" && !ip.trim()) { setRunErr("Enter a target IP address."); return; }
+    if (mode === "chat" && !question.trim()) { setRunErr("Enter a question for the agent."); return; }
+    if (question.trim().length > AGENT_MAX_BRIEFING_CHARS) {
+      setRunErr(`Briefing is too long (max ${AGENT_MAX_BRIEFING_CHARS.toLocaleString()} chars).`);
+      return;
+    }
+    await executeAgentStream({
+      mode,
+      ip: mode === "ip" ? ip.trim() : undefined,
+      question: question.trim() || undefined,
+      context_run_ids: selectedContextIds.length ? selectedContextIds : undefined,
+    }, "Starting investigation...");
+  }
+
+  async function resumeAgent(run: AgentRunRecord) {
+    if (!cfg?.configured) { setShowSettings(true); setRunErr("Enter an AI API key in Settings first."); return; }
+    if (resumeNote.trim().length > AGENT_MAX_BRIEFING_CHARS) {
+      setRunErr(`Resume note is too long (max ${AGENT_MAX_BRIEFING_CHARS.toLocaleString()} chars).`);
+      return;
+    }
+    await executeAgentStream({
+      resume_run_id: run.id,
+      question: resumeNote.trim() || undefined,
+    }, `Resuming "${run.title}" from saved checkpoint...`);
   }
 
   async function deleteRun(run: AgentRunRecord) {
     const r = await api<{ ok: boolean }>(`/api/incidents/${incidentId}/agent/runs/${run.id}`, { method: "DELETE" });
     if (!r.ok) return;
+    setSelectedContextIds((prev) => prev.filter((id) => id !== run.id));
     setRuns((prev) => {
       const next = prev.filter((x) => x.id !== run.id);
       if (activeRunId === run.id) setActiveRunId(null);
       return next;
     });
+  }
+
+  function toggleContextRun(runId: string) {
+    setSelectedContextIds((prev) => {
+      if (prev.includes(runId)) return prev.filter((id) => id !== runId);
+      if (prev.length >= AGENT_MAX_CONTEXT_RUNS) return prev;
+      return [...prev, runId];
+    });
+  }
+
+  function handleRunUpdated(updated: AgentRunRecord) {
+    setRuns((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+  }
+
+  function onBriefingKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      if (!isBusy && cfg?.configured) void runAgent();
+    }
   }
 
   function downloadMd(run: AgentRunRecord) {
@@ -216,6 +361,7 @@ export default function AgentPanel({ incidentId, savedQueries, initialMode, init
     URL.revokeObjectURL(url);
   }
 
+  const mcpGuideHref = `/mcp-guide?incident=${encodeURIComponent(incidentId)}`;
   const mcpUrl = typeof window !== "undefined" ? `${window.location.protocol}//${window.location.hostname}:4000/mcp` : "http://localhost:4000/mcp";
   const mcpConfigJson = JSON.stringify({ mcpServers: { "ir-explorer": { url: mcpUrl } } }, null, 2);
   const mcpPrompts = [
@@ -269,8 +415,14 @@ export default function AgentPanel({ incidentId, savedQueries, initialMode, init
         <div className="agent-body">
           <div className="agent-mcp">
             <div>
-              <div className="pop-h">Connect via Built-in MCP (No API Key Required)</div>
-              <small>Point your MCP client (Claude Desktop, Cursor, Windsurf, or any Streamable HTTP MCP client) to IR Explorer&apos;s MCP endpoint. All evidence tools plus <code>list_attackers</code>, <code>list_vhosts</code>, and <code>create_saved_query</code> are available.</small>
+              <div className="row" style={{ gap: 8, marginBottom: 4 }}>
+                <div className="pop-h">Connect via Built-in MCP (No API Key Required)</div>
+                <span className="spacer" />
+                <Link className="btn sm primary" href={mcpGuideHref}>
+                  <Icon name="terminal" size={12} />Buka Tutorial MCP
+                </Link>
+              </div>
+              <small>Point your MCP client (Claude Desktop, Cursor, Windsurf, or any Streamable HTTP MCP client) to IR Explorer&apos;s MCP endpoint. All evidence tools plus <code>list_attackers</code>, <code>list_vhosts</code>, <code>create_saved_query</code>, <code>list_agent_runs</code>, and <code>read_agent_run</code> are available.</small>
               <div className="md-code" style={{ marginTop: 8 }}>
                 <div className="md-code-h"><span>MCP Endpoint: {mcpUrl}</span><CopyButton text={mcpConfigJson} label="copy config" /></div>
                 <pre className="raw">{mcpConfigJson}</pre>
@@ -359,59 +511,122 @@ export default function AgentPanel({ incidentId, savedQueries, initialMode, init
 
             <form className="agent-form" onSubmit={(e) => { e.preventDefault(); void runAgent(); }}>
               {mode === "ip" && (
-                <div className="row" style={{ width: "100%" }}>
-                  <input className="input mono" style={{ width: 200 }} value={ip} onChange={(e) => setIp(e.target.value)} placeholder="Target IP (e.g. 203.0.113.5)" aria-label="Target IP" required />
-                  <input className="input" style={{ flex: 1, minWidth: 200 }} value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Optional focus (e.g. check webshell upload or auth bypass)..." aria-label="Optional question about IP" />
-                  <button type="submit" className="btn primary" disabled={running || !cfg?.configured}><Icon name="sparkles" size={14} />Investigate IP</button>
-                  {running && <button type="button" className="btn" onClick={() => acRef.current?.abort()}>Stop</button>}
-                </div>
-              )}
-              {mode === "ip" && attackers.length > 0 && (
-                <div className="row" style={{ gap: 4 }}>
-                  <small>Detected attackers:</small>
-                  {attackers.map((aip) => (
-                    <button key={aip} type="button" className={`btn sm mono${ip === aip ? " active" : ""}`} onClick={() => setIp(aip)}>{aip}</button>
-                  ))}
+                <div className="row" style={{ width: "100%", flexWrap: "wrap", gap: 6 }}>
+                  <input className="input mono" style={{ width: 210 }} value={ip} onChange={(e) => setIp(e.target.value)} placeholder="Target IP (e.g. 203.0.113.5)" aria-label="Target IP" required />
+                  {attackers.length > 0 && (
+                    <div className="row" style={{ gap: 4, flexWrap: "wrap" }}>
+                      <small>Detected:</small>
+                      {attackers.map((aip) => (
+                        <button key={aip} type="button" className={`btn sm mono${ip === aip ? " active" : ""}`} onClick={() => setIp(aip)}>{aip}</button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
-              {mode === "summary" && (
-                <div className="row" style={{ width: "100%" }}>
-                  <input className="input" style={{ flex: 1, minWidth: 220 }} value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Optional focus (leave blank for full attack summary)..." aria-label="Optional summary focus" />
-                  <button type="submit" className="btn primary" disabled={running || !cfg?.configured}><Icon name="sparkles" size={14} />Generate Summary</button>
-                  {running && <button type="button" className="btn" onClick={() => acRef.current?.abort()}>Stop</button>}
+              {runs.length > 0 && (
+                <div className="agent-ctx-pick">
+                  <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                    <small className="agent-ctx-lbl">
+                      <Icon name="link" size={12} /> Prior findings ({selectedContextIds.length}/{AGENT_MAX_CONTEXT_RUNS}):
+                    </small>
+                    {runs.map((r) => {
+                      const picked = selectedContextIds.includes(r.id);
+                      const atCap = !picked && selectedContextIds.length >= AGENT_MAX_CONTEXT_RUNS;
+                      return (
+                        <button
+                          key={r.id}
+                          type="button"
+                          className={`btn sm agent-ctx-chip${picked ? " active" : ""}`}
+                          aria-pressed={picked}
+                          disabled={atCap || isBusy}
+                          onClick={() => toggleContextRun(r.id)}
+                          title={
+                            atCap
+                              ? `Maximum ${AGENT_MAX_CONTEXT_RUNS} prior reports selected`
+                              : `${picked ? "Remove" : "Include"} handoff summary from ${r.title} (${r.created_at.slice(0, 16).replace("T", " ")} UTC)`
+                          }
+                        >
+                          <span aria-hidden>{picked ? "✓" : "+"}</span>
+                          <Badge kind="info">{r.mode}</Badge>
+                          <span>{r.title}</span>
+                          {r.status === "interrupted" && <Badge kind="warn">interrupted</Badge>}
+                          {r.status !== "interrupted" && r.exhausted && <Badge kind="warn">partial</Badge>}
+                        </button>
+                      );
+                    })}
+                    {selectedContextIds.length > 0 && (
+                      <button type="button" className="btn sm ghost" disabled={isBusy} onClick={() => setSelectedContextIds([])}>
+                        Clear
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 
-              {mode === "full" && (
-                <div className="row" style={{ width: "100%" }}>
-                  <input className="input" style={{ flex: 1, minWidth: 220 }} value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Optional scope/notes — generates 4-part Markdown IR report + saved searches per section..." aria-label="Optional full report notes" />
-                  <button type="submit" className="btn primary" disabled={running || !cfg?.configured}><Icon name="sparkles" size={14} />Run Full Analysis</button>
-                  {running && <button type="button" className="btn" onClick={() => acRef.current?.abort()}>Stop</button>}
-                </div>
-              )}
+              <textarea
+                className="input agent-ta"
+                rows={mode === "chat" ? 3 : 2}
+                value={question}
+                maxLength={AGENT_MAX_BRIEFING_CHARS}
+                onChange={(e) => setQuestion(e.target.value)}
+                onKeyDown={onBriefingKeyDown}
+                required={mode === "chat"}
+                aria-label={
+                  mode === "ip"
+                    ? "Optional briefing about target IP"
+                    : mode === "summary"
+                      ? "Optional summary briefing"
+                      : mode === "full"
+                        ? "Optional full report scope or briefing"
+                        : "Ask AI Agent"
+                }
+                placeholder={
+                  mode === "ip"
+                    ? "Optional briefing / focus about this IP (supports multi-line IoCs, hypotheses, or SOP notes)..."
+                    : mode === "summary"
+                      ? "Optional briefing / focus (leave blank for full attack summary)..."
+                      : mode === "full"
+                        ? "Optional scope / briefing notes — generates 4-part Markdown IR report + saved searches per section..."
+                        : "Ask anything about this incident's logs, code, timeline, or paste IoCs / alert context..."
+                }
+              />
 
-              {mode === "chat" && (
-                <div className="row" style={{ width: "100%" }}>
-                  <input className="input" style={{ flex: 1, minWidth: 220 }} value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Ask anything about this incident's logs, code, or timeline..." aria-label="Ask AI Agent" required />
-                  <button type="submit" className="btn primary" disabled={running || !cfg?.configured}><Icon name="sparkles" size={14} />Ask Agent</button>
-                  {running && <button type="button" className="btn" onClick={() => acRef.current?.abort()}>Stop</button>}
-                </div>
-              )}
+              <div className="row agent-form-foot" style={{ gap: 8 }}>
+                <small className={`mono${question.length > AGENT_MAX_BRIEFING_CHARS * 0.9 ? " warn-text" : ""}`}>
+                  {question.length.toLocaleString()} / {AGENT_MAX_BRIEFING_CHARS.toLocaleString()} chars
+                </small>
+                <small>· Ctrl+Enter to run</small>
+                {selectedContextIds.length > 0 && (
+                  <small>· {selectedContextIds.length} prior {selectedContextIds.length === 1 ? "report" : "reports"} attached</small>
+                )}
+                <span className="spacer" />
+                {isBusy && (
+                  <button type="button" className="btn" disabled={stopping} onClick={() => void stopRunningJob()}>
+                    {stopping ? "Stopping..." : "Stop"}
+                  </button>
+                )}
+                <button type="submit" className="btn primary" disabled={isBusy || !cfg?.configured}>
+                  <Icon name="sparkles" size={14} />
+                  {mode === "ip" ? "Investigate IP" : mode === "summary" ? "Generate Summary" : mode === "full" ? "Run Full Analysis" : "Ask Agent"}
+                </button>
+              </div>
             </form>
           </div>
 
           {runErr && <div className="banner" role="alert" style={{ margin: "8px 0 0" }}>{runErr}</div>}
 
-          {running && (
+          {isBusy && (
             <div className="agent-live" aria-live="polite">
               <div className="row" style={{ gap: 6 }}>
                 <span className="dot live" style={{ color: "var(--accent)" }} aria-hidden />
-                <strong>{statusText || "Investigating..."}</strong>
+                <strong>{(running ? statusText : backgroundRun?.live_status) || "Investigating in background..."}</strong>
+                <span className="spacer" />
+                <small>Berjalan di server — aman pindah halaman</small>
               </div>
-              {liveSteps.length > 0 && (
+              {(running ? liveSteps : backgroundRun?.steps ?? []).length > 0 && (
                 <div className="agent-steps">
-                  {liveSteps.map((s, idx) => (
+                  {(running ? liveSteps : backgroundRun?.steps ?? []).map((s, idx) => (
                     <span key={idx} className={`agent-step${s.ok ? "" : " err"}`} title={JSON.stringify(s.args)}>
                       <code>{s.tool}</code> {s.summary}
                     </span>
@@ -429,6 +644,8 @@ export default function AgentPanel({ incidentId, savedQueries, initialMode, init
                   onClick={() => setActiveRunId((cur) => (cur === r.id ? null : r.id))}
                   title={r.id === activeRunId ? "Click to hide report" : "Click to view report"}>
                   <Badge kind="info">{r.mode}</Badge> {r.title}
+                  {r.status === "interrupted" && <Badge kind="warn">interrupted</Badge>}
+                  {r.status === "running" && <Badge kind="muted">running</Badge>}
                 </button>
               ))}
             </div>
@@ -439,6 +656,7 @@ export default function AgentPanel({ incidentId, savedQueries, initialMode, init
               <div className="agent-out-h">
                 <div className="row" style={{ gap: 8 }}>
                   <Badge kind="info">{MODE_LABELS[activeRun.mode]}</Badge>
+                  {activeRun.status === "interrupted" && <Badge kind="warn">Interrupted</Badge>}
                   <strong>{activeRun.title}</strong>
                   <small className="mono">{activeRun.created_at.slice(0, 19).replace("T", " ")} UTC</small>
                 </div>
@@ -453,6 +671,73 @@ export default function AgentPanel({ incidentId, savedQueries, initialMode, init
                 </div>
               </div>
 
+              {activeRun.status === "interrupted" && activeRun.resumable && (
+                <div className="agent-resume">
+                  <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                    <strong style={{ fontSize: 12.5 }}>Checkpoint tersimpan ({activeRun.steps.length} tool calls selesai)</strong>
+                    {activeRun.error && <small className="mono">{activeRun.error}</small>}
+                  </div>
+                  <div className="row" style={{ gap: 6, marginTop: 6, flexWrap: "wrap" }}>
+                    <input
+                      className="input"
+                      style={{ flex: 1, minWidth: 220 }}
+                      value={resumeNote}
+                      onChange={(e) => setResumeNote(e.target.value)}
+                      placeholder="Catatan tambahan saat resume (opsional, misal arahkan ke fokus tertentu)..."
+                      aria-label="Optional note when resuming investigation"
+                    />
+                    <button
+                      type="button"
+                      className="btn primary sm"
+                      disabled={isBusy || !cfg?.configured}
+                      onClick={() => void resumeAgent(activeRun)}
+                    >
+                      <Icon name="refresh" size={12} />Resume Investigation
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {activeRun.status === "completed" && activeRun.exhausted && (
+                <div className="agent-limit-tip">
+                  <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                    <Badge kind="warn">Turn limit reached</Badge>
+                    <strong style={{ fontSize: 12.5 }}>Butuh investigasi lebih mendalam tanpa batas step?</strong>
+                    <span className="spacer" />
+                    <Link className="btn sm primary" href={mcpGuideHref}>
+                      <Icon name="terminal" size={12} />Tutorial Penggunaan MCP
+                    </Link>
+                    <button type="button" className="btn sm" onClick={() => setView("mcp")}>
+                      Use MCP Tab
+                    </button>
+                  </div>
+                  <small style={{ display: "block", marginTop: 4 }}>
+                    Untuk investigasi panjang, interaktif, dan eksplorasi lebih dalam lintas log &amp; source code, gunakan <strong>MCP</strong> (Claude Desktop, Cursor, Windsurf, Claude Code).
+                    {activeRun.resumable ? " Atau lanjutkan sementara +8 step lagi di Built-in Agent di bawah ini." : ""}
+                  </small>
+                  {activeRun.resumable && (
+                    <div className="row" style={{ gap: 6, marginTop: 8, flexWrap: "wrap" }}>
+                      <input
+                        className="input"
+                        style={{ flex: 1, minWidth: 220 }}
+                        value={resumeNote}
+                        onChange={(e) => setResumeNote(e.target.value)}
+                        placeholder="Catatan tambahan saat lanjut (+8 steps), opsional..."
+                        aria-label="Optional note when continuing investigation"
+                      />
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={running || !cfg?.configured}
+                        onClick={() => void resumeAgent(activeRun)}
+                      >
+                        <Icon name="refresh" size={12} />Continue (+8 steps)
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {activeSaved.length > 0 && (
                 <div className="agent-saved">
                   <small><Icon name="bookmark" size={12} /> Saved searches created ({activeSaved.length}):</small>
@@ -463,6 +748,16 @@ export default function AgentPanel({ incidentId, savedQueries, initialMode, init
                   ))}
                 </div>
               )}
+
+              <HandoffBox
+                incidentId={incidentId}
+                run={activeRun}
+                allRuns={runs}
+                keepAgent
+                canRegenerate={!!cfg?.configured}
+                onUpdated={handleRunUpdated}
+                onSelectRun={(rid) => setActiveRunId(rid)}
+              />
 
               {activeRun.steps.length > 0 && (
                 <details className="agent-trace">

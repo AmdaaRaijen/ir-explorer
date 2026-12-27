@@ -1,5 +1,6 @@
 import localFont from "next/font/local";
 import type { ReactNode } from "react";
+import AgentActivityDock from "./components/AgentActivityDock";
 import TopBar from "./components/TopBar";
 import "./globals.css";
 
@@ -18,6 +19,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <body>
         <TopBar />
         <div className="page">{children}</div>
+        <AgentActivityDock />
       </body>
     </html>
   );

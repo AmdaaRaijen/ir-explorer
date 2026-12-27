@@ -1,7 +1,9 @@
+import { failInterruptedAgentRuns } from "./agent.js";
 import { failInterruptedJobs } from "./import.js";
 import { buildApp } from "./server.js";
 
 await failInterruptedJobs();
+await failInterruptedAgentRuns();
 const app = buildApp();
 const shutdown = () => { void app.close().finally(() => process.exit(0)); };
 process.once("SIGINT", shutdown);

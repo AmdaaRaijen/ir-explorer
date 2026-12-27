@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { QueryAborted, catalogDb, incidentCache, incidentDb, rows } from "./db.js";
 import { bulkPair, validIndex } from "./export.js";
-import { ALIASES, FIELDS, KqlError, compileKql, parseIso, resolveField } from "./kql.js";
+import { ALIASES, FIELDS, KqlError, compileKql, parseIso, resolveField, unknownFieldMessage } from "./kql.js";
 
 class Bad extends Error {
   position?: number;
@@ -306,7 +306,7 @@ export function registerDiscover(app: FastifyInstance) {
       const rawField = req.query.field ?? "";
       const extraKey = /^extra\.([A-Za-z0-9_.-]{1,64})$/.exec(rawField)?.[1];
       const field = extraKey ? rawField : resolveField(rawField);
-      if (!field) throw new Bad(`unknown field "${rawField}"`);
+      if (!field) throw new Bad(unknownFieldMessage(rawField));
       const f = filter(req.query);
       const sig = reqSignal(reply);
       const inc = await db(req);
